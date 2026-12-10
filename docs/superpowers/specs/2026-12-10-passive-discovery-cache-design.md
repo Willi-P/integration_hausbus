@@ -1,142 +1,136 @@
 # Passive Geräteerkennung mit Cache (Haus-Bus)
 
-Stand: 2026-12-10 · Status: Entwurf zur Freigabe · Repos: `PyHausBus` (Branch `local-fix`), `integration_hausbus` (Branch `local-fix`)
+Stand: 2026-12-10 · Status: Entwurf zur Freigabe (zwei Review-Runden eingearbeitet) · Repos: `PyHausBus` (Branch `local-fix`), `integration_hausbus` (Branch `local-fix`)
 
 ## Intent und Warum
 
-Nach einem HA-Neustart sind die meisten Haus-Bus-Entitäten `unavailable`. Ursache: Entitäten entstehen nur in `HausbusGateway.newDeviceDetected`, also erst nach erfolgreicher UDP-Discovery. Diese Discovery (Broadcast `searchDevices`, danach pro Gerät `getConfiguration` und `getRemoteObjects`) überlastet den Bus des Nutzers. Es antworten nie alle Geräte. Pro Gerät gibt es genau einen Versuch ohne erneutes Senden (`DeviceWorker.run`), Verluste werden nur auf Debug-Level geloggt. Alles, was HA aus der Registry kennt und die Integration nicht neu anlegt, bleibt `unavailable` (`restored: true`).
+Nach einem HA-Neustart sind die meisten Haus-Bus-Entitäten `unavailable`. Entitäten entstehen nur in `HausbusGateway.newDeviceDetected`, also erst nach erfolgreicher UDP-Discovery. Diese Discovery (Broadcast `searchDevices`, danach pro Gerät `getConfiguration` und `getRemoteObjects`) überlastet den Bus des Betreibers, und es antworten nie alle Geräte. Pro Gerät gibt es genau einen Versuch ohne erneutes Senden (`DeviceWorker.run`), Verluste landen nur im Debug-Log. Alles, was HA aus der Registry kennt und die Integration nicht neu anlegt, bleibt `unavailable` (`restored: true`).
 
-Der Betreiber (ca. 50 Geräte) übernimmt Bibliothek und Integration selbst und pflegt beide in eigenen Forks. Es gibt keine Rücksicht auf Upstream-Kompatibilität.
+Zusätzlich existiert schon eine ungebremste passive Pipeline: `HomeServer.busDataReceived` schickt bei jedem Telegramm eines unbekannten Geräts `getModuleId`, und jede `ModuleId`-Antwort startet über `DeviceCollector`/`DeviceWorker` ein komplettes Nachlesen (in 1.0.52 identisch).
+
+Der Betreiber (ca. 50 Geräte) übernimmt Bibliothek und Integration selbst und pflegt beide in eigenen Forks. Upstream-Kompatibilität ist nicht nötig.
 
 ## Ziele
 
-- Nach HA-Neustart sind alle bereits bekannten Geräte und Entitäten sofort da, ohne Bus-Verkehr.
-- Kein Broadcast-Discovery beim Start. `searchDevices` läuft nur noch auf manuellen Knopfdruck.
-- Neue, unbekannte Geräte werden angelegt, sobald sie ihr erstes Telegramm senden.
-- Pro Gerät höchstens eine Auffrischung der Gerätebeschreibung pro HA-Lauf, gestaffelt, mit Wiederholung bei Verlust.
-- Gelöschte Geräte verschwinden vollständig (HA-Registry, Gateway-Zustand, Cache).
+- Nach HA-Neustart sind alle bekannten Geräte und Entitäten sofort da, ohne Bus-Verkehr beim Anlegen.
+- Kein Broadcast-Discovery beim Start. `searchDevices` läuft nur auf manuellen Knopfdruck und im Config-Flow.
+- Unbekannte Geräte werden beim ersten Telegramm angelegt.
+- Auch stille Geräte (z. B. Relais, die nie von selbst senden) werden automatisch, einzeln und gedrosselt per Unicast aufgefrischt (siehe Auffrischung).
+- Pro Gerät höchstens eine Auffrischung pro HA-Lauf, mit Wiederholung bei Verlust.
+- Neue oder umkonfigurierte Entitäten erscheinen automatisch.
 
 ## Nicht-Ziele
 
-- Keine automatische Entfernung von Geräten, die lange schweigen (Stille ist bei überlastetem Bus kein Beweis).
-- Kein periodisches Abfragen aller Geräte im Hintergrund (Variante C wurde verworfen).
-- Keine Rückwärtskompatibilität zu Upstream-Versionen von PyHausBus oder zur Integration.
-- Keine Änderung der Entitätstypen, Namen oder `unique_id`-Schemata (`{device_id}-{typ}-{instanz}`), damit bestehende Entitäten in HA erhalten bleiben.
+- Keine automatische Entfernung von Geräten oder Entitäten, die schweigen oder entfallen sind (sie bleiben `unavailable`).
+- Kein Broadcast, kein periodisches Dauer-Polling aller Geräte.
+- Keine Rückwärtskompatibilität zu Upstream.
+- Keine Änderung der `unique_id`-Schemata (`{device_id}-{typ}-{instanz}`) und der Entitätsnamen.
+- Docker-Bridge-Netze ohne Broadcast-Weiterleitung werden nicht unterstützt.
 
-## Anti-Ziele (wäre ein Fehlschlag, auch wenn es technisch läuft)
+## Anti-Ziele
 
 - Der Bus wird beim Start oder durch Auffrischungen erneut geflutet.
-- Bestehende Entitäten bekommen neue `entity_id`/`unique_id` und verlieren Historie und Automationen.
-- Ein Gerät taucht trotz Löschung nach jedem Neustart wieder auf, oder lässt sich nach dem Löschen bis zum Neustart nicht neu anlegen.
+- Bestehende Entitäten bekommen neue `entity_id`/`unique_id`.
+- Ein physisch entferntes Gerät kommt nach Löschung bei jedem Neustart zurück, oder ein Gerät lässt sich nach Löschung bis zum Neustart nicht neu anlegen.
+- Ein stilles, eingeschaltetes Relais zeigt dauerhaft "aus".
+- Ein fehlgeschlagener Refresh beschädigt den Cache-Eintrag.
 
 ## Constraints
 
-- Die Integration ist in `manifest.json` auf `pyhausbus==1.0.52` festgelegt, die Bibliothek steht auf 1.0.75. Ausgangsstand beider Repos ist ihr neuester Stand. Die Lauffähigkeit der Integration mit 1.0.75 ist zuerst zu prüfen (Imports in `gateway.py`, z. B. `from custom_components.hausbus...`).
-- Bibliothek bleibt ohne Home Assistant nutzbar und testbar (`pytest` mit simulierten UDP-Paketen). Sie kennt keinen HA-Konfigurationsordner.
-- Die Bibliothek braucht `netifaces`. Die Template-Dateien (`pyhausbus/templates/*.tpl`) werden per `__file__` geladen.
-- Es gibt keinen Zugriff auf den echten Bus. Verhalten wird mit simulierten Telegrammen getestet. Auslieferung und echter Test erfolgen beim Betreiber.
-- Nichts wird nach GitHub gepusht oder geforkt, bevor der Betreiber es ausdrücklich freigibt. Entwicklung und Test sind lokal.
+- Die Integration pinnt `pyhausbus==1.0.52`, die Bibliothek steht auf 1.0.75. Ausgangsstand beider Repos ist der neueste Stand; die Lauffähigkeit mit 1.0.75 ist zuerst zu prüfen. Der echte Unterschied ist `verifyCommunication` mit `TimeoutError`; `from custom_components.hausbus...` in `gateway.py` ist ein interner Import.
+- Die Bibliothek bleibt ohne Home Assistant nutzbar und testbar (`pytest`, simulierte UDP-Pakete) und kennt keinen HA-Ordner.
+- Abhängigkeit `netifaces`; Templates (`pyhausbus/templates/*.tpl`) werden per `__file__` geladen.
+- Kein Zugriff auf den echten Bus. Timing-Werte sind Schätzwerte.
+- Nichts wird nach GitHub gepusht oder geforkt, bevor der Betreiber es freigibt.
 
 ## Ansätze
 
-1. **Nur Integration ändern, Bibliothek unverändert:** schnell einsetzbar, kein Fork der Bibliothek nötig. Der fehlende Retry der Bibliothek müsste von außen ersetzt werden, ein Pflaster auf dem eigentlichen Fehler.
-2. **Logik in der Bibliothek, Integration dünn (gewählt):** Fehler wird dort behoben, wo er entsteht, der Kern ist ohne HA testbar. Kosten: zwei Repos, Git-Pin im `manifest.json` (braucht später zwei GitHub-Forks), Wechsel von 1.0.52 auf den neuesten Stand.
-3. **Bibliothek in die Integration kopieren:** ein Ordner zum Einspielen, aber ca. 480 Dateien mit umzuschreibenden Importen, schlechtere Testbarkeit, vermischte Zuständigkeiten.
-
-Der Betreiber hat Ansatz 2 gewählt, weil er beide Repos ohnehin selbst übernimmt. Die Zusammenlegung (Ansatz 3) wurde bewusst verworfen.
+1. **Nur die Integration ändern:** schnell einsetzbar, aber der fehlende Retry der Bibliothek wäre ein Pflaster von außen.
+2. **Logik in der Bibliothek, Integration dünn (gewählt):** Fehler wird dort behoben, wo er entsteht, Kern ohne HA testbar. Kosten: zwei Repos, später Git-Pin und zwei GitHub-Forks, Wechsel von 1.0.52 auf neuesten Stand.
+3. **Bibliothek in die Integration kopieren:** ein Ordner, aber ca. 480 Dateien mit umzuschreibenden Importen, schlechtere Testbarkeit. Verworfen.
 
 ## Entscheidungen des Betreibers
 
-- Variante B: Cache beim Start plus passive Auffrischung. A (rein passiv) und C (Hintergrundabfragen) sind verworfen.
-- Auffrischung pro Gerät (nicht pro Entität), einmal pro HA-Lauf, durch die erste Nachricht irgendeines Kanals des Geräts.
-- Erneute Auffrischung nur nach `EvStarted` des Geräts und nach einem fehlgeschlagenen Versuch.
-- Gelöschte Geräte werden nur manuell über die HA-Geräteseite entfernt, ohne automatisches Aufräumen.
-- Zwei Repos bleiben, Ansatz 2.
+- Variante B (Cache plus passive Auffrischung), keine rein passive Variante, kein Dauer-Polling.
+- Auffrischung pro Gerät, einmal pro HA-Lauf, ausgelöst durch das erste Telegramm eines Kanals oder (für stille Geräte und beim ersten Start mit leerem Cache) automatisch gestaffelt per Unicast aus der HA-Geräteregistry.
+- Erneute Auffrischung nur nach `EvStarted` und nach einem Fehlschlag.
+- Gelöscht wird nur manuell über die HA-Geräteseite, kein automatisches Aufräumen.
+- Bei Umkonfiguration werden Entitäten automatisch neu angelegt; alte bleiben als `unavailable` stehen.
+- Ansatz 2, zwei Repos.
 
 ## Design
 
 ### Bibliothek (`PyHausBus`)
 
-**DeviceCache.** Ein Speicher pro Gerät mit: `device_id`, Modulname, `size`, `majorRelease`, `minorRelease`, `firmwareId`, `FCKE`, `startupDelay` (diese beiden braucht die Integration), Objektliste (`RemoteObjects.getObjectList()`), `last_seen`. Format: JSON, Pfad wird von außen übergeben (z. B. `HomeServer(cache_path=...)`), ohne Pfad arbeitet die Bibliothek ohne Persistenz. Schreiben atomar (temporäre Datei, dann `rename`). Wird eine Cache-Datei beim Laden als beschädigt erkannt, wird sie ignoriert und beim nächsten Schreiben ersetzt.
+**DeviceCache.** Pro Gerät: `device_id`, Modulname, `size`, `majorRelease`, `minorRelease`, `firmwareId` (Enum-Name), `FCKE`, `startupDelay`, Objektliste (`RemoteObjects.getObjectList()`), `last_seen`; die Datei enthält ein Feld `version` für das Format. Von `Configuration` werden nur `FCKE` und `startupDelay` gelesen (`device.py`, `HomeServer.py`), übrige Felder bei der Rekonstruktion erhalten neutrale Werte. Schreiben atomar (temporäre Datei, dann `rename`), im Executor. Eine beschädigte Datei wird ignoriert und beim nächsten Schreiben ersetzt.
 
-**Start.** `HomeServer` lädt den Cache, speist `module_ids`, `configurations`, `remote_objects` und `known_devices` daraus und meldet jedes Gerät mit allen Kanälen an die Listener (`newDeviceDetected`), ohne Bus-Verkehr. Dafür müssen `ModuleId`- und `Configuration`-Objekte aus den gespeicherten Feldern rekonstruierbar sein (Konstruktoren existieren; nicht gecachte Felder von `Configuration` erhalten neutrale Werte). Ob ein Konsument diese anderen Felder benötigt, ist vom Builder zu prüfen.
+**Laden und Melden (Singleton).** `HomeServer` ist ein Singleton und wird schon im Config-Flow und Gateway ohne Argumente gebaut. Der Cache kommt daher nicht über den Konstruktor, sondern über `load_cache(path)`. `replay_known_devices(listener)` meldet beim Anmelden eines Listeners alle Geräte mit vollständigem Cache-Eintrag (auch nach einem Reload der Config-Entry). Beim Unload meldet sich das Gateway per `removeBusDeviceListener` ab (tolerant, wenn nicht angemeldet). `HomeServer()` darf den Event-Loop nicht blockieren.
 
-**`verifyCommunication` und `searchDevices`.** `verifyCommunication` (10-s-Blockade, `TimeoutError` beim Start) entfällt oder wird nicht-blockierend und nicht fatal. `searchDevices` wird nicht mehr automatisch aufgerufen.
+**Ersatz der alten Pipeline.** `DeviceCollector`, `DeviceWorker.run` und der ungebremste `getModuleId`-Aufruf (`HomeServer.py:239-241`) entfallen. `getHomeassistantChannels` und `getDeviceInstances` ziehen nach `HomeServer` um, `shutdown()` wird angepasst. Eingehende `ModuleId`/`Configuration`/`RemoteObjects` füllen nur noch den Speicher. `get_configuration_from_cache`/`get_module_id_from_cache` werden reine Dict-Lookups ohne Busverkehr (heute liefert der eine nichts, der andere ruft `getModuleId()` ohne Pflichtargument). Ein Gerät startet nur mit vollständigem Cache-Eintrag.
 
-**Passive Erkennung.** In `HomeServer.busDataReceived`: Telegramm von Gerät X (nicht intern, siehe `is_internal_device`):
-- X unbekannt (nicht im Cache): sofort Auffrischung einplanen (komplettes Lesen: Modul-ID, Konfiguration, Objektliste), danach `newDeviceDetected`.
-- X bekannt, in diesem Lauf noch nicht aufgefrischt: Auffrischung einplanen.
-- X bekannt und bereits aufgefrischt: nichts.
-- `EvStarted` von X: Auffrischung erzwingen (wie heute `getModuleId`).
+**Refresher.** Ein einziger Thread mit Warteschlange, ein Gerät gleichzeitig, Mindestabstand zwischen Paketen (Startwert 0,5 s, konfigurierbar; gilt für alle Pakete inkl. Status). Pro Gerät: `getModuleId`, `getConfiguration`, `getRemoteObjects`, jeweils mit erneutem Senden bei Timeout (3 Versuche, 3 s Wartezeit). Antworten gehen in einen eigenen Puffer pro Gerät und werden nur bei vollem Erfolg in Speicher und Cache übernommen; sonst bleibt der alte Eintrag unverändert. Ein Zustand pro Gerät (`idle`/`geplant`/`läuft`) verhindert, dass die eigenen Antworten oder Statusantworten ein neues Einplanen auslösen. Zwei getrennte Flags: `read_ok` (Daten gelesen) und `delivered` (an einen Listener zugestellt). Ohne Listener wird erst bei dessen Anmeldung zugestellt, ohne erneut zu lesen. Nach einem Fehlschlag löst das nächste Telegramm des Geräts einen neuen Versuch aus (frühestens nach 30 s, höchstens 5 Versuche pro Lauf, danach eine Warnung mit Geräte-ID).
 
-**Auffrischung (Refresher).** Eine Warteschlange mit einem Gerät gleichzeitig und festem Mindestabstand zwischen Geräten (Startwert 0,5 s, konfigurierbar). Pro Gerät: `getModuleId`, `getConfiguration`, `getRemoteObjects`, jeweils mit erneutem Senden bei Timeout (3 Versuche, 3 s Wartezeit). Gelingt es nicht, gilt das Gerät als nicht aufgefrischt. Der nächste Telegrammeingang löst einen neuen Versuch aus, frühestens nach 30 s und höchstens 5 Versuchen pro Lauf (danach nur noch Warnung im Log). Bei Erfolg: Cache aktualisieren, `last_seen` setzen, bei geänderter Objektliste Listener informieren. Fehlschläge werden auf Warn-Level mit Geräte-ID geloggt.
+**Auslöser.** In `busDataReceived` (UDP-Thread, nur Einplanen, nie Lesen/Schreiben von Dateien):
+- Gerät unbekannt: Refresher plant komplettes Lesen.
+- Gerät bekannt, in diesem Lauf noch nicht aufgefrischt: einplanen.
+- `EvStarted`: Auffrischung erzwingen.
+- Sonst: nichts.
+Zusätzlich plant `refresh_devices(ids)` auf Anforderung der Integration beim Start alle noch nicht aufgefrischten Geräte aus der HA-Geräteregistry gestaffelt ein (stille Geräte, erster Start mit leerem Cache). Das ist Unicast an bekannte IDs, kein Broadcast.
 
-**Löschen.** Neue Methode `forget_device(device_id)` entfernt Gerät aus `module_ids`, `configurations`, `remote_objects`, `known_devices` und dem Cache.
+**Zustellung.** Nach jeder erfolgreichen Auffrischung wird immer zugestellt (`newDeviceDetected` ist idempotent), damit Änderungen von Objektliste, `startupDelay` oder Modelltyp ankommen, gefolgt von `deviceRefreshed(device_id)` für den Statusabruf. Nur ein Thread stellt zu.
+
+**Nebenläufigkeit.** Ein Lock in `HomeServer` schützt `known_devices`, Speicher und Cache. Iteriert wird nur über Kopien. `BusHandler.listeners` wird kopiert iteriert. `forget_device(device_id)` entfernt das Gerät aus Speicher, Cache und Warteschlange und erhöht einen Generationszähler, sodass eine laufende Auffrischung das Gerät nicht wieder in den Cache schreibt.
+
+**Broadcast-Adresse.** Passives Lernen aus der Absender-IP (`BusHandler.busDataReceived`) ignoriert Telegramme von `HOMESERVER_DEVICE_ID`, internen Geräten und eigenen lokalen IPs. Eine über `setBroadcastIp` fest vorgegebene Adresse wird mit einem Flag geschützt und nie überschrieben. Solange nichts gelernt wurde, wird wie heute während der Discovery an alle `broadcastIps` gesendet.
+
+**`verifyCommunication`/`searchDevices`.** `verifyCommunication` blockiert nicht mehr und ist nicht mehr fatal. `searchDevices` läuft nur auf Knopfdruck und im Config-Flow (`config_flow.py:92`). Die daraus eingehenden `ModuleId`-Antworten laufen über die normale passive Regel und werden über `replay_known_devices` zugestellt, wenn das Gateway sich anmeldet.
 
 ### Integration (`integration_hausbus`)
 
-- `__init__.py`: Cache-Pfad im HA-Config-Ordner (z. B. `.storage/hausbus_devices.json`) per `load_cache(path)` an die Bibliothek übergeben (siehe Änderungen nach Review, kein Konstruktor-Parameter), kein Aufruf von `searchDevices` beim Start. Der Button "Discover Haus-Bus Devices" bleibt als manueller Notnagel (löst `searchDevices` aus).
-- `gateway.py`: Der Listener wird erst nach dem Registrieren aller Plattform-Callbacks angemeldet. Dadurch gibt es kein `KeyError` mehr durch Telegramme vor der Plattform. Ein Kanal wird erst nach erfolgreichem Anlegen der Entität in `registered_channels` eingetragen.
-- `async_remove_config_entry_device`/`removeDevice`: ruft `forget_device` auf und leert Kanäle, Events und `registered_channels` des Geräts vollständig.
-- `HomeServer`-Fehler beim Start führen zu `ConfigEntryNotReady` (HA wiederholt) statt zu einem harten Fehlschlag.
-- Entitäten aus dem Cache sind zunächst ohne bekannten Zustand. Beim ersten Telegramm eines Geräts wird wie heute `get_hardware_status()` aufgerufen (nur einmal pro Gerät und Lauf, im gestaffelten Refresher, nicht beim Start).
+- `__init__.py`: `load_cache(<config>/.storage/hausbus_devices.json)`; kein `searchDevices` beim Start; nach `async_forward_entry_setups` meldet sich das Gateway als Listener an (`replay_known_devices` im Executor, nie `.result()` im Event-Loop-Thread), danach `refresh_devices(...)` mit den IDs aus der HA-Geräteregistry (`identifiers (hausbus, id)`). Fehler beim Start führen zu `ConfigEntryNotReady`. Services (`discover_devices`, `reset_device`) bleiben in `async_setup` und werden beim Unload nicht entfernt. Der tote Lesezugriff auf `hass.data[DOMAIN]["host"]` entfällt.
+- Der Button "Discover Haus-Bus Devices" bleibt als manueller Notnagel (`searchDevices`).
+- `gateway.py`: `HomeServer()` und Listener-Anmeldung wandern aus dem Konstruktor hinter die Plattform-Registrierung. `newDeviceDetected` ist idempotent und durch ein Lock geschützt. `registered_channels` führt Kanäle nach `(object_id, Domain)`, Eintrag erst nach erfolgreichem Anlegen. `get_hardware_status` wird aus `newDeviceDetected` gelöst und im Callback `deviceRefreshed` gedrosselt gesendet (pro Paket, nicht pro Gerät; 2 Pakete pro Kanal). Geräteinformationen (Modell, `sw_version`) werden bei jeder Zustellung in der Registry aktualisiert.
+- Entitätszustand: Switch, Licht, Binärsensor und Number starten mit `None` statt `False`/0 (Cover und Sensoren sind schon unbekannt). Entitäten sind nach dem Anlegen verfügbar, ihr Zustand ist `unknown` bis Status oder Event eintrifft. Die Vergleiche in `handle_event` müssen mit `None` weiter funktionieren.
+- Umkonfiguration: Erkennt eine Zustellung eine geänderte Objektliste, einen anderen `startupDelay` (Normal/Leistungsregler/Rollo) oder Modelltyp, werden die passenden Entitäten neu angelegt. Eine ersetzte Entität wird im selben Lauf unavailable gesetzt (`_attr_available = False`, `call_soon_threadsafe(async_write_ha_state)`) und wird aus `channels` entfernt, damit sie keine Events mehr bekommt. Entfallene Kanäle werden nie gelöscht, sondern bleiben `unavailable`. Pro Änderung eine Info-Zeile im Log. Zu testen: Switch zu Number (gleicher Klassenname, HA unterscheidet über die Domain) und Rollo-Umstellung.
+- Löschen (`async_remove_config_entry_device`/`removeDevice`): ruft `forget_device` auf (Dateizugriff im Executor), leert Kanäle, Events, `registered_channels` und die Einträge in `hass.data`. Ein Gerät, das danach noch sendet, wird wieder angelegt (gewollt). Dauerhaft wirkt das Löschen nur bei physisch entfernten Geräten.
 
-### Datenfluss
+### Ablauf
 
 ```
-Start:   Cache -> HomeServer -> newDeviceDetected -> Entitäten (kein Busverkehr)
-Telegramm von X:
-   unbekannt  -> Refresher (lesen, Cache schreiben) -> newDeviceDetected
-   bekannt, 1. Mal im Lauf -> Refresher (auffrischen, ggf. Listener informieren)
-   sonst      -> normale Zustandsverarbeitung
-EvStarted(X) -> Refresher erzwingen
-HA: Gerät löschen -> forget_device + Gateway-Zustand leeren
+Start:  Cache laden -> Plattformen -> Listener anmelden -> replay (aus Cache, 0 Pakete)
+        -> refresh_devices(Geräteregistry-IDs): gestaffelt, Unicast, Retry
+Telegramm von X:  unbekannt / 1. Mal im Lauf -> Refresher; sonst normale Verarbeitung
+EvStarted(X):     Refresher erzwingen
+Refresher ok:     Puffer -> Speicher + Cache -> newDeviceDetected -> deviceRefreshed -> Status (gedrosselt)
+HA: Gerät löschen: forget_device + Gateway-Zustand leeren
 ```
+
+Leerer Cache beim ersten Start nach der Umstellung: Die IDs kommen aus der HA-Geräteregistry, die Auffrischung läuft gestaffelt, Entitäten erscheinen nach und nach. Erwartete Dauer bei 50 Geräten ohne Verluste ca. 25 s, mit Verlusten pro Gerät bis ca. 27 s.
 
 ## Teststrategie
 
-Bibliothek: `pytest` ohne HA, mit simulierter `BusHandler`-Schicht. Fälle: Start aus Cache ohne gesendete Pakete; unbekanntes Gerät wird nach erstem Telegramm vollständig gelesen; Retry bei verlorener Antwort; Mindestabstand zwischen Geräten; keine zweite Auffrischung bei weiteren Telegrammen; Auffrischung nach `EvStarted`; beschädigter Cache; `forget_device`. Integration: Tests mit dem HA-Testframework, sofern ohne großen Aufwand möglich, sonst mit gezielten Stubs für Gateway-Logik (Löschen, Reihenfolge der Listener-Anmeldung).
+Bibliothek (`pytest` ohne HA, Stub für `BusHandler.sendData`):
+- Start aus Cache sendet 0 Pakete.
+- Unbekanntes Gerät wird nach dem ersten Telegramm komplett gelesen.
+- Retry bei verlorener Antwort; fehlgeschlagener Refresh verändert den Cache nicht.
+- Höchstens N Pakete pro Sekunde, nie mehr als ein Gerät gleichzeitig.
+- Keine zweite Auffrischung bei weiteren Telegrammen und keine Selbstauslösung durch eigene Antworten.
+- Auffrischung nach `EvStarted`; Warnung nach 5 Fehlversuchen mit Geräte-ID.
+- Beschädigter Cache; `forget_device` mit laufender Auffrischung.
+- Zustellung bei fehlendem Listener und `replay_known_devices` nach Reload.
+- Parallele Telegramme während Replay (keine doppelte Zustellung, kein `RuntimeError`).
+- Passives Lernen der Broadcast-Adresse (eigene IP, interne Geräte, feste IP geschützt).
+
+Integration (HA-Testframework oder Stubs): Löschen, Reihenfolge der Listener-Anmeldung, doppelte `unique_id`, Startzustand `None`, Umkonfiguration inkl. Unavailable-Setzen der alten Entität.
 
 ## Dem Builder überlassen
 
-- Genaues Cache-Dateiformat und Dateiname, Wahl der Konstanten (Abstand, Versuche, Wartezeiten).
-- Reihenfolge der Umsetzung. Vorschlag: zuerst Lauffähigkeit mit Bibliothek 1.0.75 prüfen, dann Cache und Start, dann passive Erkennung samt Refresher, dann Löschen.
-- Wie die Konsumenten der `Configuration`-Objekte (außer FCKE und startupDelay) abgesichert werden.
+- Dateiname und Details des Cache-Formats, Wahl der Konstanten.
+- Reihenfolge der Umsetzung. Vorschlag: zuerst Lauffähigkeit mit 1.0.75 prüfen, dann Cache und Replay, dann Refresher und Ersatz der alten Pipeline, dann Integration (Listener-Reihenfolge, Zustand `None`, Löschen, Umkonfiguration).
 - Verteilweg (lokales Kopieren oder zwei GitHub-Forks mit Tag-Pin) bleibt offen, bis der Betreiber entscheidet.
 
 ## Offene Risiken
 
-- Rekonstruktion von `ModuleId`/`Configuration` aus gecachten Feldern, falls ein Konsument weitere Felder liest.
-- Verhalten der Integration mit Bibliothek 1.0.75 statt 1.0.52 (nicht geprüft).
-- Ohne Zugriff auf den echten Bus sind Timing-Werte (Abstand, Retries) Schätzwerte und beim Betreiber nachzujustieren.
-
-## Änderungen nach Review (Opus, gegen den Code geprüft)
-
-Der Review hat Annahmen des ersten Entwurfs widerlegt. Die folgenden Punkte gelten vorrangig vor dem Text oben.
-
-**Blocker, jetzt im Design:**
-1. **Alte passive Pipeline wird ersetzt.** `HomeServer.busDataReceived` schickt heute bei jedem Telegramm eines unbekannten Geräts ungebremst `getModuleId` (`HomeServer.py:239-241`, in 1.0.52 identisch), und jede `ModuleId`-Antwort startet über `DeviceCollector` und `DeviceWorker.run` ein komplettes Nachlesen. Beides entfällt. `DeviceCollector`, `DeviceWorker.run` und der ungebremste Aufruf werden durch den Refresher ersetzt. Eine eingehende `ModuleId`/`Configuration`/`RemoteObjects`-Antwort füllt nur noch den Speicher des Geräts.
-2. **Singleton.** `HomeServer()` wird schon im Config-Flow und im Gateway ohne Argumente gebaut, ein zweiter Aufruf kehrt sofort zurück. Der Cache wird deshalb nicht über den Konstruktor geladen, sondern über `load_cache(path)` und `replay_known_devices(listener)`. Beim Unload der Config-Entry wird der Gateway als Device-Listener abgemeldet (`removeBusDeviceListener`), beim neuen Setup meldet `replay_known_devices` alle bekannten Geräte erneut. Der Status "aufgefrischt" gilt erst nach erfolgreicher Zustellung an einen Listener.
-3. **Kein `.result()` im Event-Loop.** Das Melden aus dem Cache läuft per `async_add_executor_job` erst nach `async_forward_entry_setups`, nie im Loop-Thread (sonst Deadlock bei `run_coroutine_threadsafe(...).result()`). `HomeServer()` darf den Loop nicht mehr blockieren.
-4. **Broadcast-Adresse passiv lernen.** Ohne Discovery wird die richtige Adresse nie gelernt (`BusHandler.py`, nur bei `_discoveryActive`). Beim ersten empfangenen Telegramm wird die Absender-IP dem passenden lokalen Netz zugeordnet und `broadcastIp` gesetzt. Zusätzlich bleibt die feste Bridge-IP-Option aus der Integration.
-
-**Wichtige Punkte, jetzt im Design:**
-5. **`get_hardware_status` aus `newDeviceDetected` lösen.** Es wird heute pro neuer Entität gesendet (zwei Pakete pro Kanal). Beim Start aus dem Cache entsteht kein Busverkehr. Der Statusabruf läuft gedrosselt im Refresher, einmal pro Gerät und Lauf. Bis dahin ist der Zustand der Entität `unknown`.
-6. **Fallbacks entfernen.** `get_configuration_from_cache` und `get_module_id_from_cache` senden nur und liefern kein Ergebnis bzw. rufen `getModuleId()` ohne Pflichtargument auf. Beide Fallbacks entfallen, ein Gerät startet nur mit vollständigem Cache-Eintrag.
-7. **Löschen:** `forget_device` verwirft zusätzlich eingeplante Auffrischungen. Ein Gerät, das noch Telegramme sendet, taucht bewusst wieder auf. Löschen wirkt dauerhaft nur bei physisch entfernten Geräten. `removeDevice` leert außerdem `registered_channels` und die Einträge in `hass.data`.
-8. **Listener-Lebenszyklus:** Services (`discover_devices`, `reset_device`) werden nicht mehr beim Entry-Unload entfernt, sondern bleiben in `async_setup`.
-9. **Warten auf Antworten:** Der Refresher wartet wie der `DeviceWorker` auf Einträge in `module_ids`/`configurations`/`remote_objects` pro Gerät. Der globale Ergebnis-Platz des `ResultWorker` (wird bei jedem Befehl überschrieben) wird nicht verwendet.
-10. **Konfigurationsänderungen (Entscheidung des Betreibers: automatisch).** Wird nach einer Auffrischung eine geänderte Objektliste, ein geänderter `startupDelay` (Normal, Leistungsregler, Rollo) oder ein geänderter Modelltyp erkannt, legt die Integration die passenden Entitäten selbst neu an. Alte Entitäten, die es nicht mehr gibt, bleiben in HA als `unavailable` stehen und werden nie automatisch gelöscht. Neue Entitäten sollen sofort sichtbar sein.
-    - `registered_channels` wird nicht mehr nur nach `object_id` geführt, sondern nach `(object_id, Entitätstyp/Domain)`. Sonst würde ein Kanal, der von Switch zu Number wechselt, als "schon registriert" übersprungen (so geschieht es heute, `gateway.py:177`).
-    - Eine laufende alte Entität, die durch die Umstellung ersetzt wird, wird im selben Lauf auf `unavailable` gesetzt (neues Flag `_attr_available = False` plus State-Update), damit nicht zwei aktive Entitäten denselben Kanal bedienen.
-    - Die Geräteinformationen in der HA-Registry (Modellname, `sw_version`) werden bei jeder Auffrischung aktualisiert (heute aktualisiert `add_device` sie nicht).
-    - Im Log steht eine Info-Zeile pro Änderung (neue Kanäle, entfallene Kanäle, geänderter Typ).
-    - Schwierigkeit für den Builder: `unique_id` besteht aus `{device_id}-{Klassenname}-{Instanz}`. Bleibt der Klassenname gleich (z. B. `schalter` als Switch und als Number), unterscheidet HA die Entitäten über die Domain. Das ist ausdrücklich zu testen (Switch-zu-Number und Rollo-Umstellung).
-
-**Weitere Klarstellungen:**
-- Die Integration liest von `Configuration` nur `getFCKE` und `getStartupDelay`. Neutrale Werte für die übrigen Felder sind unkritisch (Risiko aus dem ersten Entwurf geschlossen).
-- Cache-Format: `firmwareId` wird als Enum-Name gespeichert, dazu ein Feld `version` für das Cache-Format.
-- Auch der Config-Flow ruft `searchDevices` auf (`config_flow.py:92`). Das bleibt, weil es ein manueller Einrichtungsschritt ist, und wird so dokumentiert.
-- Der `KeyError` bei fehlenden Plattform-Callbacks entsteht in `newDeviceDetected` und `addStandaloneButton`, nicht in `busDataReceived`.
-- Der Unterschied 1.0.52 zu 1.0.75 für die Integration ist `verifyCommunication` mit `TimeoutError`. `from custom_components.hausbus...` in `gateway.py` ist ein Import innerhalb der Integration und kein Problem.
-- Akzeptanzkriterien: Beim Start aus dem Cache sendet ein Stub für `BusHandler.sendData` 0 Pakete. Der Refresher sendet höchstens 1 Gerät pro Mindestabstand. Nach 5 fehlgeschlagenen Versuchen schreibt die Bibliothek eine Warnung mit Geräte-ID.
+- Verhalten der Integration mit Bibliothek 1.0.75 statt 1.0.52 (noch nicht geprüft).
+- Timing-Werte sind Schätzwerte und beim Betreiber nachzujustieren.
+- Unter HAOS mit mehreren Netzwerk-Interfaces ist das passive Lernen der Broadcast-Adresse ohne echtes Netz nicht testbar; als Absicherung bleibt die feste Bridge-IP-Option.
