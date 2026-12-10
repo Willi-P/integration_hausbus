@@ -75,7 +75,7 @@ Der Betreiber hat Ansatz 2 gewählt, weil er beide Repos ohnehin selbst übernim
 
 ### Integration (`integration_hausbus`)
 
-- `__init__.py`: Cache-Pfad im HA-Config-Ordner (z. B. `.storage/hausbus_devices.json`) an die Bibliothek übergeben, kein Aufruf von `searchDevices` beim Start. Der Button "Discover Haus-Bus Devices" bleibt als manueller Notnagel (löst `searchDevices` aus).
+- `__init__.py`: Cache-Pfad im HA-Config-Ordner (z. B. `.storage/hausbus_devices.json`) per `load_cache(path)` an die Bibliothek übergeben (siehe Änderungen nach Review, kein Konstruktor-Parameter), kein Aufruf von `searchDevices` beim Start. Der Button "Discover Haus-Bus Devices" bleibt als manueller Notnagel (löst `searchDevices` aus).
 - `gateway.py`: Der Listener wird erst nach dem Registrieren aller Plattform-Callbacks angemeldet. Dadurch gibt es kein `KeyError` mehr durch Telegramme vor der Plattform. Ein Kanal wird erst nach erfolgreichem Anlegen der Entität in `registered_channels` eingetragen.
 - `async_remove_config_entry_device`/`removeDevice`: ruft `forget_device` auf und leert Kanäle, Events und `registered_channels` des Geräts vollständig.
 - `HomeServer`-Fehler beim Start führen zu `ConfigEntryNotReady` (HA wiederholt) statt zu einem harten Fehlschlag.
@@ -109,3 +109,29 @@ Bibliothek: `pytest` ohne HA, mit simulierter `BusHandler`-Schicht. Fälle: Star
 - Rekonstruktion von `ModuleId`/`Configuration` aus gecachten Feldern, falls ein Konsument weitere Felder liest.
 - Verhalten der Integration mit Bibliothek 1.0.75 statt 1.0.52 (nicht geprüft).
 - Ohne Zugriff auf den echten Bus sind Timing-Werte (Abstand, Retries) Schätzwerte und beim Betreiber nachzujustieren.
+
+## Änderungen nach Review (Opus, gegen den Code geprüft)
+
+Der Review hat Annahmen des ersten Entwurfs widerlegt. Die folgenden Punkte gelten vorrangig vor dem Text oben.
+
+**Blocker, jetzt im Design:**
+1. **Alte passive Pipeline wird ersetzt.** `HomeServer.busDataReceived` schickt heute bei jedem Telegramm eines unbekannten Geräts ungebremst `getModuleId` (`HomeServer.py:239-241`, in 1.0.52 identisch), und jede `ModuleId`-Antwort startet über `DeviceCollector` und `DeviceWorker.run` ein komplettes Nachlesen. Beides entfällt. `DeviceCollector`, `DeviceWorker.run` und der ungebremste Aufruf werden durch den Refresher ersetzt. Eine eingehende `ModuleId`/`Configuration`/`RemoteObjects`-Antwort füllt nur noch den Speicher des Geräts.
+2. **Singleton.** `HomeServer()` wird schon im Config-Flow und im Gateway ohne Argumente gebaut, ein zweiter Aufruf kehrt sofort zurück. Der Cache wird deshalb nicht über den Konstruktor geladen, sondern über `load_cache(path)` und `replay_known_devices(listener)`. Beim Unload der Config-Entry wird der Gateway als Device-Listener abgemeldet (`removeBusDeviceListener`), beim neuen Setup meldet `replay_known_devices` alle bekannten Geräte erneut. Der Status "aufgefrischt" gilt erst nach erfolgreicher Zustellung an einen Listener.
+3. **Kein `.result()` im Event-Loop.** Das Melden aus dem Cache läuft per `async_add_executor_job` erst nach `async_forward_entry_setups`, nie im Loop-Thread (sonst Deadlock bei `run_coroutine_threadsafe(...).result()`). `HomeServer()` darf den Loop nicht mehr blockieren.
+4. **Broadcast-Adresse passiv lernen.** Ohne Discovery wird die richtige Adresse nie gelernt (`BusHandler.py`, nur bei `_discoveryActive`). Beim ersten empfangenen Telegramm wird die Absender-IP dem passenden lokalen Netz zugeordnet und `broadcastIp` gesetzt. Zusätzlich bleibt die feste Bridge-IP-Option aus der Integration.
+
+**Wichtige Punkte, jetzt im Design:**
+5. **`get_hardware_status` aus `newDeviceDetected` lösen.** Es wird heute pro neuer Entität gesendet (zwei Pakete pro Kanal). Beim Start aus dem Cache entsteht kein Busverkehr. Der Statusabruf läuft gedrosselt im Refresher, einmal pro Gerät und Lauf. Bis dahin ist der Zustand der Entität `unknown`.
+6. **Fallbacks entfernen.** `get_configuration_from_cache` und `get_module_id_from_cache` senden nur und liefern kein Ergebnis bzw. rufen `getModuleId()` ohne Pflichtargument auf. Beide Fallbacks entfallen, ein Gerät startet nur mit vollständigem Cache-Eintrag.
+7. **Löschen:** `forget_device` verwirft zusätzlich eingeplante Auffrischungen. Ein Gerät, das noch Telegramme sendet, taucht bewusst wieder auf. Löschen wirkt dauerhaft nur bei physisch entfernten Geräten. `removeDevice` leert außerdem `registered_channels` und die Einträge in `hass.data`.
+8. **Listener-Lebenszyklus:** Services (`discover_devices`, `reset_device`) werden nicht mehr beim Entry-Unload entfernt, sondern bleiben in `async_setup`.
+9. **Warten auf Antworten:** Der Refresher wartet wie der `DeviceWorker` auf Einträge in `module_ids`/`configurations`/`remote_objects` pro Gerät. Der globale Ergebnis-Platz des `ResultWorker` (wird bei jedem Befehl überschrieben) wird nicht verwendet.
+10. **Konfigurationsänderungen:** Ändert sich die Objektliste, werden neue Kanäle angelegt und verschwundene mit Warnung im Log als `unavailable` belassen (kein automatisches Löschen). Ändert sich `startupDelay` (Leistungsregler/Rollo), wird eine Warnung geloggt und der Betreiber muss das Gerät neu anlegen.
+
+**Weitere Klarstellungen:**
+- Die Integration liest von `Configuration` nur `getFCKE` und `getStartupDelay`. Neutrale Werte für die übrigen Felder sind unkritisch (Risiko aus dem ersten Entwurf geschlossen).
+- Cache-Format: `firmwareId` wird als Enum-Name gespeichert, dazu ein Feld `version` für das Cache-Format.
+- Auch der Config-Flow ruft `searchDevices` auf (`config_flow.py:92`). Das bleibt, weil es ein manueller Einrichtungsschritt ist, und wird so dokumentiert.
+- Der `KeyError` bei fehlenden Plattform-Callbacks entsteht in `newDeviceDetected` und `addStandaloneButton`, nicht in `busDataReceived`.
+- Der Unterschied 1.0.52 zu 1.0.75 für die Integration ist `verifyCommunication` mit `TimeoutError`. `from custom_components.hausbus...` in `gateway.py` ist ein Import innerhalb der Integration und kein Problem.
+- Akzeptanzkriterien: Beim Start aus dem Cache sendet ein Stub für `BusHandler.sendData` 0 Pakete. Der Refresher sendet höchstens 1 Gerät pro Mindestabstand. Nach 5 fehlgeschlagenen Versuchen schreibt die Bibliothek eine Warnung mit Geräte-ID.
