@@ -271,6 +271,12 @@ class GatewayTestCase(unittest.IsolatedAsyncioTestCase):
             self.gateway.newDeviceDetected, device_id, "Test", make_module_id(minor_release),
             make_config(device_id, startup_delay), channels)
 
+    def module_id(self, minor_release: int = 7):
+        return make_module_id(minor_release)
+
+    def config(self, device_id: int, startup_delay: int = 0):
+        return make_config(device_id, startup_delay)
+
     def msg(self, object_id: int, data):
         from pyhausbus.BusDataMessage import BusDataMessage
         return BusDataMessage(object_id, HausBusUtils.HOMESERVER_OBJECT_ID, data)

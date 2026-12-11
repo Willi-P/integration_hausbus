@@ -77,7 +77,11 @@ class GatewayDeliveryTest(GatewayTestCase):
     async def test_device_info_updated_in_registry(self):
         self.assertTrue(await self.deliver(0x10, [schalter(1)], minor_release=7))
         self.assertTrue(self.registry_entry(0x10).sw_version.endswith("7"))
-        self.assertTrue(await self.deliver(0x10, [schalter(1)], minor_release=8))
+        with mock.patch.object(self.hass.device_registry, "async_update_device",
+                               wraps=self.hass.device_registry.async_update_device) as update:
+            self.assertTrue(await self.deliver(0x10, [schalter(1)], minor_release=8))
+        update.assert_called_once()
+        self.assertTrue(update.call_args.kwargs["sw_version"].endswith("8"))
         entry = self.registry_entry(0x10)
         self.assertTrue(entry.sw_version.endswith("8"))
         self.assertEqual(entry.model, "Test")

@@ -5,7 +5,6 @@ import logging
 import asyncio
 import concurrent.futures
 import threading
-import time
 from collections.abc import Callable, Coroutine
 from typing import Any, cast
 from homeassistant.helpers.device_registry import async_get as async_get_device_registry
@@ -32,7 +31,6 @@ from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
 from homeassistant.components.binary_sensor import DOMAIN as BINARY_SENSOR_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers import device_registry as dr
 
 from .device import HausbusDevice
@@ -71,6 +69,8 @@ LOGGER = logging.getLogger(__name__)
 EVENT_DOMAIN = "event"
 # seconds newDeviceDetected waits for the entity creation on the event loop
 DELIVERY_TIMEOUT = 30.0
+# hass.data[DOMAIN] key of the set of unavailable device ids
+UNAVAILABLE_KEY = "unavailable_devices"
 
 
 class HausbusGateway(IBusDataListener):  # type: ignore[misc]
@@ -94,6 +94,10 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         self.registered_channels: dict[tuple[int, str], HausbusEntity] = {}
         # serializes newDeviceDetected (never taken on the event loop, see close)
         self._delivery_lock = threading.Lock()
+        # devices reported unavailable (all refresh attempts exhausted); kept in hass.data so it
+        # survives a reload of the config entry (the refresher reports each change only once)
+        self._unavailable_devices: set[int] = hass.data.setdefault(DOMAIN, {}).setdefault(
+            UNAVAILABLE_KEY, set())
 
         # Listener für state_changed registrieren
         # self.hass.bus.async_listen("state_changed", self._state_changed_listener)
@@ -277,6 +281,9 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
 
         await self.async_register_device(device_id, device)
 
+        available = device_id not in self._unavailable_devices
+        self._retire_stale_entities(device_id, {key for key, _ in planned})
+
         # Inputs merken für die Trigger (alle Taster, auch bereits angelegte)
         inputs = []
 
@@ -285,19 +292,27 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
                 return False
             object_id, domain = key
             entity = self.registered_channels.get(key)
+            rehook = False
             if entity is None:
                 entity = factory()
                 LOGGER.debug(f"new channel {entity.__class__.__name__} for {object_id}")
+                entity._attr_available = available
                 await self._new_channel_listeners["EVENTS" if domain == EVENT_DOMAIN else domain](entity)
                 self.registered_channels[key] = entity
             else:
                 LOGGER.debug(f"already registered {key}")
+                rehook = not self._is_active(key, entity)
 
             if domain == EVENT_DOMAIN:
                 self.events[object_id] = entity
                 inputs.append(entity._channel.getName())
             else:
                 self.channels.setdefault(str(device_id), {})[self.get_channel_id(ObjectId(object_id))] = entity
+            if rehook:
+                # a channel that returned: same entity, available again
+                entity._attr_available = available
+                if entity.hass is not None:
+                    entity.async_write_ha_state()
 
         if inputs:
             self.hass.data.setdefault(DOMAIN, {})
@@ -305,6 +320,50 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
             LOGGER.debug(f"{inputs} inputs angemeldet {device.hass_device_entry_id} deviceId {device_id}")
         return True
 
+
+    def _is_active(self, key: tuple[int, str], entity: HausbusEntity) -> bool:
+        """True if the entity currently receives the events of its channel."""
+        object_id, domain = key
+        if domain == EVENT_DOMAIN:
+            return self.events.get(object_id) is entity
+        channels = self.channels.get(str(ObjectId(object_id).getDeviceId()), {})
+        return channels.get(self.get_channel_id(ObjectId(object_id))) is entity
+
+    def _retire_stale_entities(self, device_id: int, planned_keys: set[tuple[int, str]]) -> None:
+        """Entities of this device that are no longer planned (channel dropped or domain
+        replaced) get no events any more and become unavailable; never deleted (event loop)."""
+        for key, entity in list(self.registered_channels.items()):
+            object_id, domain = key
+            if key in planned_keys or ObjectId(object_id).getDeviceId() != device_id:
+                continue
+            if not self._is_active(key, entity):
+                continue
+            if domain == EVENT_DOMAIN:
+                del self.events[object_id]
+            else:
+                del self.channels[str(device_id)][self.get_channel_id(ObjectId(object_id))]
+            entity._attr_available = False
+            if entity.hass is not None:
+                entity.async_write_ha_state()
+            new_domains = sorted(d for o, d in planned_keys if o == object_id) or ["none"]
+            LOGGER.info("device %s: entity %s changed from %s to %s, the old entity is unavailable",
+                        device_id, object_id, domain, ",".join(new_domains))
+
+    def deviceAvailabilityChanged(self, device_id: int, available: bool) -> None:
+        """Mark all active entities of the device (refresher thread)."""
+        if self.closed:
+            return
+        if available:
+            self._unavailable_devices.discard(device_id)
+        else:
+            self._unavailable_devices.add(device_id)
+        entities = list(self.channels.get(str(device_id), {}).values())
+        entities += [e for oid, e in list(self.events.items())
+                     if ObjectId(oid).getDeviceId() == device_id]
+        for entity in entities:
+            entity._attr_available = available
+            if entity.hass is not None:
+                self.hass.loop.call_soon_threadsafe(entity.async_write_ha_state)
 
     def busDataReceived(self, busDataMessage: BusDataMessage) -> None:
         """Handle Haus-Bus messages."""
