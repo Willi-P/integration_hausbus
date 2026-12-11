@@ -20,6 +20,10 @@ class HausbusEntity(Entity):
     """Common base class for Haus-Bus entities."""
 
     _attr_has_entity_name = True
+    # True: the gateway queries the status after a refresh of the device
+    poll_on_refresh = False
+    # seconds ensure_configuration waits for the answer
+    CONFIGURATION_TIMEOUT = 5.0
 
     def __init__(self, channel: ABusFeature, device: HausbusDevice, alternativeType: str | None = None) -> None:
         """Set up channel."""
@@ -47,10 +51,9 @@ class HausbusEntity(Entity):
         self._special_type = device.special_type
 
     def get_hardware_status(self) -> None:
-        """Request status and configuration of this channel from hardware."""
+        """Request the status of this channel from hardware (configuration: ensure_configuration)."""
         if self._channel is not None:
           self._channel.getStatus()
-          self._channel.getConfiguration()
 
     def handle_event(self, data: Any) -> None:
         """Handle haus-bus events."""
@@ -76,7 +79,7 @@ class HausbusEntity(Entity):
       self._channel.getConfiguration()
 
       try:
-        await asyncio.wait_for(self._wait_for_configuration(), timeout=5.0)
+        await asyncio.wait_for(self._wait_for_configuration(), timeout=self.CONFIGURATION_TIMEOUT)
         return True
       except asyncio.TimeoutError:
         LOGGER.warning("Timeout while waiting for configuration of %s", self.entity_id)

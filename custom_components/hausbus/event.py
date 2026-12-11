@@ -52,6 +52,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: HausbusConfigEntr
 class HausBusEvent(HausbusEntity, EventEntity):
     """Representation of a haus-bus event entity."""
 
+    # not polled: sensors report on their own, events have no state
+    poll_on_refresh = False
+
     def __init__(self, channel: Taster, device: HausbusDevice) -> None:
         """Set up event."""
         super().__init__(channel, device, "event")

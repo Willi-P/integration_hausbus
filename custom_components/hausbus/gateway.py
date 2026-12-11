@@ -21,6 +21,7 @@ from pyhausbus.HausBusUtils import HOMESERVER_DEVICE_ID
 from pyhausbus.HomeServer import HomeServer
 from pyhausbus.IBusDataListener import IBusDataListener
 from pyhausbus.ObjectId import ObjectId
+from pyhausbus.SendQueue import PRIORITY_STATUS, priority
 
 from homeassistant.components.light import DOMAIN as LIGHT_DOMAIN
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
@@ -371,6 +372,27 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
             entity._attr_available = available
             if entity.hass is not None:
                 self.hass.loop.call_soon_threadsafe(entity.async_write_ha_state)
+
+    def deviceRefreshed(self, device_id: int) -> None:
+        """Query the status of the polled entities after a refresh (refresher thread):
+        actuators before inputs, one query per object, lowest priority."""
+        if self.closed:
+            return
+        entities = list(self.channels.get(str(device_id), {}).values())
+        entities = [e for e in entities if type(e).poll_on_refresh]
+        # stable: actuators first, inputs (binary sensors) after, each in channel order
+        entities.sort(key=lambda e: isinstance(e, HausbusBinarySensor))
+        queried: set[int] = set()
+        with priority(PRIORITY_STATUS):
+            for entity in entities:
+                object_id = entity._channel.getObjectId()
+                if object_id in queried:
+                    continue
+                queried.add(object_id)
+                try:
+                    entity.get_hardware_status()
+                except Exception:
+                    LOGGER.exception("status query of %s failed", entity)
 
     def busDataReceived(self, busDataMessage: BusDataMessage) -> None:
         """Handle Haus-Bus messages."""

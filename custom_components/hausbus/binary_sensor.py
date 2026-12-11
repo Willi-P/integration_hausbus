@@ -78,6 +78,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: HausbusConfigEntr
 class HausbusBinarySensor(HausbusEntity, BinarySensorEntity):
     """Representation of a Haus-Bus binary sensor."""
 
+    # status is queried after a refresh of the device
+    poll_on_refresh = True
+
     def __init__(self, channel: Taster, device: HausbusDevice) -> None:
         """Set up binary sensor."""
         super().__init__(channel, device)

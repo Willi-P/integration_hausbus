@@ -86,6 +86,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: HausbusConfigEntr
 class HausbusSwitch(HausbusEntity, SwitchEntity):
     """Representation of a Haus-Bus switch."""
 
+    # status is queried after a refresh of the device
+    poll_on_refresh = True
+
     def __init__(self, channel: Schalter, device: HausbusDevice) -> None:
         """Set up switch."""
         super().__init__(channel, device)
@@ -161,10 +164,8 @@ class HausbusSwitch(HausbusEntity, SwitchEntity):
     async def async_switch_set_configuration(self, max_on_time:int, off_delay_time:int, time_base:int):
         """Setzt die Konfiguration eines Relais."""
         LOGGER.debug(f"async_switch_set_configuration max_on_time {max_on_time}, off_delay_time {off_delay_time}, time_base {time_base}")
-        if not self._configuration:
-          LOGGER.debug(f"reading missing configuration")
-          self._channel.getConfiguration()
-          raise HomeAssistantError(f"Configuration needed update. Please repeat configuration")
+        if not await self.ensure_configuration():
+          raise HomeAssistantError("Configuration could not be read. Please repeat command.")
         else:
           self._channel.setConfiguration(max_on_time, off_delay_time, time_base, self._configuration.getOptions(), self._configuration.getDisableBitIndex())
           self._channel.getConfiguration()
