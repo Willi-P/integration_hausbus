@@ -61,7 +61,7 @@ class HausbusControl(HausbusEntity, NumberEntity):
         self._attr_native_max_value = 100.0
         self._attr_native_step = 1.0
         self._attr_native_unit_of_measurement = "%"
-        self._value = 0
+        self._value = None
         LOGGER.debug(f"HausBusControl created {self._attr_name}")
 
     def set_native_value_internal(self, native_value: float):

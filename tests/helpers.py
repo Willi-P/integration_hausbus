@@ -39,13 +39,18 @@ class FakeDeviceRegistry:
         if existing is None:
             existing = f"dev{next(self._ids)}"
             self.devices[existing] = DeviceEntry(existing, identifiers=identifiers,
-                                                 config_entries={config_entry_id})
+                                                 config_entries={config_entry_id},
+                                                 sw_version=None, hw_version=None)
             for ident in identifiers:
                 self._by_identifier[ident] = existing
         entry = self.devices[existing]
         entry.config_entries.add(config_entry_id)
         entry.manufacturer, entry.model, entry.name = manufacturer, model, name
-        entry.sw_version, entry.hw_version = sw_version, hw_version
+        # like HA: versions not passed are left unchanged
+        if sw_version is not None:
+            entry.sw_version = sw_version
+        if hw_version is not None:
+            entry.hw_version = hw_version
         return entry
 
     def async_get_device(self, identifiers, connections=None):
@@ -69,6 +74,8 @@ class FakePlatform:
         self.hass = hass
         self.entities: list[Any] = []
         self.block = block
+        # called with each entity after it was added (e.g. to close the gateway mid-delivery)
+        self.on_add = None
         self._unique_ids: set[str] = set()
 
     async def __call__(self, entity) -> None:
@@ -85,6 +92,8 @@ class FakePlatform:
         entity.entity_id = f"{self.domain}.{unique_id}"
         await entity.async_added_to_hass()
         self.entities.append(entity)
+        if self.on_add is not None:
+            self.on_add(entity)
 
 
 class _Config:

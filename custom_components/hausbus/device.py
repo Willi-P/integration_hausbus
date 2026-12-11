@@ -15,6 +15,7 @@ from .const import DOMAIN
 
 import logging
 from pyhausbus.de.hausbus.homeassistant.proxy.controller.data.Configuration import Configuration
+from pyhausbus.de.hausbus.homeassistant.proxy.controller.data.ModuleId import ModuleId
 LOGGER = logging.getLogger(__name__)
 
 
@@ -46,6 +47,13 @@ class HausbusDevice:
             sw_version=self.software_version,
             hw_version=self.hardware_version
         )
+
+    def update_module(self, module_id: ModuleId) -> None:
+        """Takes software version, hardware version and firmware id of a (re)delivered module."""
+        self.software_version = (module_id.getFirmwareId().getTemplateId() + " "
+                                 + str(module_id.getMajorRelease()) + "." + str(module_id.getMinorRelease()))
+        self.hardware_version = module_id.getName()
+        self.firmware_id = module_id.getFirmwareId()
 
     def set_config(self, configuration: Configuration) -> None:
         """Sets electronic version to generate model_id and module name."""

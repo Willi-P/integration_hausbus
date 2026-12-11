@@ -3,6 +3,8 @@
 from __future__ import annotations
 import logging
 import asyncio
+import concurrent.futures
+import threading
 import time
 from collections.abc import Callable, Coroutine
 from typing import Any, cast
@@ -65,6 +67,11 @@ DOMAIN = "hausbus"
 
 LOGGER = logging.getLogger(__name__)
 
+# key of the event entity in registered_channels (its platform callback is registered as "EVENTS")
+EVENT_DOMAIN = "event"
+# seconds newDeviceDetected waits for the entity creation on the event loop
+DELIVERY_TIMEOUT = 30.0
+
 
 class HausbusGateway(IBusDataListener):  # type: ignore[misc]
     """Manages a Haus-Bus gateway."""
@@ -82,8 +89,11 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         self._new_channel_listeners: dict[
             str, Callable[[HausbusEntity], Coroutine[Any, Any, None]]
         ] = {}
-        # to prevent duplicate channels but to allow to add channels even if it was registered before
-        self.registered_channels: set[int] = set()
+        # entities created so far, keyed by (object_id, domain); an entry is only made after the
+        # platform callback returned, so a failed delivery creates the entity again later
+        self.registered_channels: dict[tuple[int, str], HausbusEntity] = {}
+        # serializes newDeviceDetected (never taken on the event loop, see close)
+        self._delivery_lock = threading.Lock()
 
         # Listener für state_changed registrieren
         # self.hass.bus.async_listen("state_changed", self._state_changed_listener)
@@ -103,25 +113,30 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
     def start(self, allowed_ids: set[int] | None, refresh_ids: list[int]) -> None:
       """Register as listener (after all platforms registered their callbacks), replay the
       cache and refresh the registry devices. allowed_ids None: no cache filter."""
-      self.home_server.addBusEventListener(self)
-      self.home_server.addBusDeviceListener(self)
-      # always after addBusDeviceListener: a listener removed and re-added needs a new replay
-      self.home_server.replay_known_devices(self, allowed_ids)
-      self.home_server.refresh_devices(refresh_ids)
+      try:
+        self.home_server.addBusEventListener(self)
+        self.home_server.addBusDeviceListener(self)
+        # always after addBusDeviceListener: a listener removed and re-added needs a new replay
+        self.home_server.replay_known_devices(self, allowed_ids)
+        self.home_server.refresh_devices(refresh_ids)
+      except Exception:
+        # no listener may stay registered on a failed setup
+        self.close()
+        raise
 
     def close(self) -> None:
-      """Stop receiving deliveries and bus events (unload)."""
+      """Stop receiving deliveries and bus events (unload). Runs on the event loop and must not
+      take _delivery_lock: newDeviceDetected holds it while waiting for the loop."""
       self.closed = True
       self.home_server.removeBusEventListener(self)
       self.home_server.removeBusDeviceListener(self)
-
-    def addStandaloneButton(self, uniqueId: str, name:str, callback: Callable[[], Coroutine[Any, Any, None]]):
-      asyncio.run_coroutine_threadsafe(self._new_channel_listeners[BUTTON_DOMAIN](HausbusButton(uniqueId, name, callback)), self.hass.loop)
 
     def add_device(self, device_id: str, module: ModuleId) -> None:
         """Add a new Haus-Bus Device to this gateway's device list."""
         if device_id not in self.devices:
             self.devices[device_id] = HausbusDevice(device_id, module.getFirmwareId().getTemplateId() + " " + str(module.getMajorRelease()) + "." + str(module.getMinorRelease()), module.getName(), module.getFirmwareId())
+        else:
+            self.devices[device_id].update_module(module)
 
         if device_id not in self.channels:
             self.channels[device_id] = {}
@@ -150,6 +165,54 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
             return channels.get(channel_id)
         return None
 
+    def plan_entities(self, channel: ABusFeature, device: HausbusDevice
+                      ) -> list[tuple[tuple[int, str], Callable[[], HausbusEntity]]]:
+        """Entities for a channel as ((object_id, domain), factory) without creating them."""
+        object_id = channel.getObjectId()
+
+        # Specials
+        if device.is_leistungs_regler() and isinstance(channel, Schalter) and "Rote Modul LED" not in channel.getName():
+          factory, domain = HausbusControl, NUMBER_DOMAIN
+        # LIGHT
+        elif isinstance(channel, Dimmer):
+          factory, domain = HausbusDimmerLight, LIGHT_DOMAIN
+        elif isinstance(channel, Led):
+          factory, domain = HausbusLedLight, LIGHT_DOMAIN
+        elif isinstance(channel, LogicalButton):
+          factory, domain = HausbusBackLight, LIGHT_DOMAIN
+        elif isinstance(channel, RGBDimmer):
+          factory, domain = HausbusRGBDimmerLight, LIGHT_DOMAIN
+        # SWITCH
+        elif isinstance(channel, Schalter):
+          factory, domain = HausbusSwitch, SWITCH_DOMAIN
+        # COVER
+        elif isinstance(channel, Rollladen):
+          factory, domain = HausbusCover, COVER_DOMAIN
+        # SENSOR
+        elif isinstance(channel, Temperatursensor):
+          factory, domain = HausbusTemperaturSensor, SENSOR_DOMAIN
+        elif isinstance(channel, Helligkeitssensor):
+          factory, domain = HausbusBrightnessSensor, SENSOR_DOMAIN
+        elif isinstance(channel, Feuchtesensor):
+          factory, domain = HausbusHumiditySensor, SENSOR_DOMAIN
+        elif isinstance(channel, AnalogEingang):
+          factory, domain = HausbusAnalogEingang, SENSOR_DOMAIN
+        elif isinstance(channel, PowerMeter):
+          factory, domain = HausbusPowerMeter, SENSOR_DOMAIN
+        elif isinstance(channel, RFIDReader):
+          factory, domain = HausbusRfidSensor, SENSOR_DOMAIN
+        elif isinstance(channel, Taster):
+          factory, domain = HausbusBinarySensor, BINARY_SENSOR_DOMAIN
+        else:
+          LOGGER.debug("no entity created for %s", channel)
+          return []
+
+        planned = [((object_id, domain), lambda: factory(channel, device))]
+        # additional event entity for all binary inputs and pushbuttons
+        if isinstance(channel, Taster):
+          planned.append(((object_id, EVENT_DOMAIN), lambda: HausBusEvent(channel, device)))
+        return planned
+
     def newDeviceDetected(
         self,
         device_id: int,
@@ -157,139 +220,90 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         module_id: ModuleId,
         configuration: Configuration,
         channels: list[ABusFeature],
-    ):
-        """Handle new discovered Haus-Bus device."""
+    ) -> bool:
+        """Handle a discovered Haus-Bus device (refresher thread). Idempotent and serialized;
+        False means not delivered (closed or timeout), the library offers the device again."""
 
         if self.closed:
             return False
 
-        LOGGER.debug(
-            "newDeviceDetected: device_id %s model_type %s module_id %s configuration %s channels %s",
-            device_id,
-            model_type,
-            module_id,
-            configuration,
-            channels,
-        )
+        with self._delivery_lock:
+            if self.closed:
+                return False
 
-        self.add_device(str(device_id), module_id)
-        device = self.devices.get(str(device_id))
-        device.set_config(configuration)
-        
-        if device.is_leistungs_regler():
-            model_type = "SSR Leistungsregler"
-        elif device.is_rollo_modul():
-            nr_schalter = sum(1 for instance in channels if isinstance(instance, Schalter))
-            if nr_schalter > 6:
-                model_type="8-fach Rollos"
-            else:
-                model_type="2-fach Rollos"
-                
-        device.set_model_id(model_type)
+            LOGGER.debug(
+                "newDeviceDetected: device_id %s model_type %s module_id %s configuration %s channels %s",
+                device_id,
+                model_type,
+                module_id,
+                configuration,
+                channels,
+            )
 
-        device_info = DeviceInfo(
-            identifiers={(DOMAIN, str(device_id))},
-            manufacturer="HausBus",
-            model=model_type,
-            name=f"{model_type} {device_id}",
-            sw_version=module_id.getFirmwareId().getTemplateId()
-            + " "
-            + str(module_id.getMajorRelease())
-            + " "
-            + str(module_id.getMinorRelease()),
-            hw_version=module_id.getName(),
-        )
+            # update_module before set_config: the module name depends on the firmware id
+            self.add_device(str(device_id), module_id)
+            device = self.devices[str(device_id)]
+            device.set_config(configuration)
 
-        asyncio.run_coroutine_threadsafe(
-            self.async_register_device(device_id, device_info, device), self.hass.loop
-        ).result()
+            if device.is_leistungs_regler():
+                model_type = "SSR Leistungsregler"
+            elif device.is_rollo_modul():
+                nr_schalter = sum(1 for instance in channels if isinstance(instance, Schalter))
+                if nr_schalter > 6:
+                    model_type="8-fach Rollos"
+                else:
+                    model_type="2-fach Rollos"
 
-        # Inputs merken für die Trigger
+            device.set_model_id(model_type)
+
+            planned = [entry for channel in channels for entry in self.plan_entities(channel, device)]
+
+            future = asyncio.run_coroutine_threadsafe(
+                self._async_apply_device(device_id, device, planned), self.hass.loop)
+            try:
+                return future.result(timeout=DELIVERY_TIMEOUT)
+            except concurrent.futures.TimeoutError:
+                LOGGER.warning("delivery of device %s timed out", device_id)
+                future.cancel()
+                return False
+
+    async def _async_apply_device(
+        self, device_id: int, device: HausbusDevice,
+        planned: list[tuple[tuple[int, str], Callable[[], HausbusEntity]]],
+    ) -> bool:
+        """Create the device and its missing entities (event loop)."""
+        if self.closed:
+            return False
+
+        await self.async_register_device(device_id, device)
+
+        # Inputs merken für die Trigger (alle Taster, auch bereits angelegte)
         inputs = []
 
-        for channel in channels:
-            object_id = channel.getObjectId()
-            if object_id not in self.registered_channels:
-                self.registered_channels.add(object_id)
-
-                new_entity = None
-
-                # Specials
-                if device.is_leistungs_regler() and isinstance(channel, Schalter) and "Rote Modul LED" not in channel.getName():
-                  new_entity = HausbusControl(channel, device)
-                  new_domain = NUMBER_DOMAIN
-                # LIGHT
-                elif isinstance(channel, Dimmer):
-                  new_entity = HausbusDimmerLight(channel, device)
-                  new_domain = LIGHT_DOMAIN
-                elif isinstance(channel, Led):
-                  new_entity = HausbusLedLight(channel, device)
-                  new_domain = LIGHT_DOMAIN
-                elif isinstance(channel, LogicalButton):
-                  new_entity = HausbusBackLight(channel, device)
-                  new_domain = LIGHT_DOMAIN
-                elif isinstance(channel, RGBDimmer):
-                  new_entity = HausbusRGBDimmerLight(channel, device)
-                  new_domain = LIGHT_DOMAIN
-                # SWITCH
-                elif isinstance(channel, Schalter):
-                  new_entity = HausbusSwitch(channel, device)
-                  new_domain = SWITCH_DOMAIN
-                # COVER
-                elif isinstance(channel, Rollladen):
-                  new_entity = HausbusCover(channel, device)
-                  new_domain = COVER_DOMAIN
-                # SENSOR
-                elif isinstance(channel, Temperatursensor):
-                  new_entity = HausbusTemperaturSensor(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, Helligkeitssensor):
-                  new_entity = HausbusBrightnessSensor(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, Feuchtesensor):
-                  new_entity = HausbusHumiditySensor(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, AnalogEingang):
-                  new_entity = HausbusAnalogEingang(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, PowerMeter):
-                  new_entity = HausbusPowerMeter(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, RFIDReader):
-                  new_entity = HausbusRfidSensor(channel, device)
-                  new_domain = SENSOR_DOMAIN
-                elif isinstance(channel, Taster):
-                  # if not instance.getName().startswith("Taster"):
-                  new_entity = HausbusBinarySensor(channel, device)
-                  new_domain = BINARY_SENSOR_DOMAIN
-                else:
-                  LOGGER.debug("no entity created for %s", channel)
-                  
-                if new_entity is not None:  
-                    LOGGER.debug(f"new channel {new_entity.__class__.__name__} for {channel}") 
-                    channel_list = self.get_channel_list(ObjectId(object_id))
-                    channel_list[self.get_channel_id(ObjectId(object_id))] = new_entity
-                    asyncio.run_coroutine_threadsafe(self._new_channel_listeners[new_domain](new_entity), self.hass.loop).result()
-                    LOGGER.debug("registered. Reading status...") 
-                    new_entity.get_hardware_status()
-                    
-                    # additional EventEnties for all binary inputs and pushbuttons
-                    if isinstance(channel, Taster) and self.get_event_entity(channel.getObjectId()) is None:
-                      LOGGER.debug(f"create event channel for {channel}")
-                      new_channel = HausBusEvent(channel, device)
-                      self.events[channel.getObjectId()] = new_channel
-                      asyncio.run_coroutine_threadsafe(self._new_channel_listeners["EVENTS"](new_channel), self.hass.loop).result()
-                    
-                    # Bei allen Taster Instanzen die Events anlegen, weil da auch ein Taster angeschlossen sein kann
-                    if isinstance(channel, Taster):
-                      inputs.append(channel.getName())
+        for key, factory in planned:
+            if self.closed:
+                return False
+            object_id, domain = key
+            entity = self.registered_channels.get(key)
+            if entity is None:
+                entity = factory()
+                LOGGER.debug(f"new channel {entity.__class__.__name__} for {object_id}")
+                await self._new_channel_listeners["EVENTS" if domain == EVENT_DOMAIN else domain](entity)
+                self.registered_channels[key] = entity
             else:
-              LOGGER.debug(f"already registered {channel}")      
+                LOGGER.debug(f"already registered {key}")
+
+            if domain == EVENT_DOMAIN:
+                self.events[object_id] = entity
+                inputs.append(entity._channel.getName())
+            else:
+                self.channels.setdefault(str(device_id), {})[self.get_channel_id(ObjectId(object_id))] = entity
 
         if inputs:
             self.hass.data.setdefault(DOMAIN, {})
             self.hass.data[DOMAIN][device.hass_device_entry_id] = {"inputs": inputs}
             LOGGER.debug(f"{inputs} inputs angemeldet {device.hass_device_entry_id} deviceId {device_id}")
+        return True
 
 
     def busDataReceived(self, busDataMessage: BusDataMessage) -> None:
@@ -391,34 +405,34 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
           LOGGER.debug(f"passt nicht {hausBusDevice.hass_device_entry_id}")
       return False
 
-    async def async_register_device(self, device_id: int, device_info: DeviceInfo, hausBusDevice: HausbusDevice):
-        """Creates a device in the hass registry."""
-
-        LOGGER.debug(f"register_device: {device_info}")
+    async def async_register_device(self, device_id: int, hausBusDevice: HausbusDevice):
+        """Creates or updates the device in the hass registry."""
 
         device_registry = dr.async_get(self.hass)
 
-        device = device_registry.async_get_device(
-            identifiers={(DOMAIN, str(device_id))},
-            connections=None,
-        )
-        LOGGER.debug(f"read device from registry: {device}")
-        
         device_entry = device_registry.async_get_or_create(
             config_entry_id=self.config_entry.entry_id,
             identifiers={(DOMAIN, str(device_id))},
-            manufacturer=device_info.get("manufacturer"),
-            model=device_info.get("model"),
-            name=device_info.get("name"),
+            manufacturer="HausBus",
+            model=hausBusDevice.model_id,
+            name=hausBusDevice.name,
+            sw_version=hausBusDevice.software_version,
+            hw_version=hausBusDevice.hardware_version,
         )
+        device_entry = device_registry.async_update_device(
+            device_entry.id,
+            model=hausBusDevice.model_id,
+            sw_version=hausBusDevice.software_version,
+            hw_version=hausBusDevice.hardware_version,
+        ) or device_entry
 
         LOGGER.debug(
-            "register_device: hassEntryId = %s, device_id = %s, manufacturer = %s, model = %s, name = %s",
+            "register_device: hassEntryId = %s, device_id = %s, model = %s, name = %s, sw_version = %s",
             device_entry.id,
             str(device_id),
-            device_info.get("manufacturer"),
-            device_info.get("model"),
-            device_info.get("name"),
+            hausBusDevice.model_id,
+            hausBusDevice.name,
+            hausBusDevice.software_version,
         )
-        
+
         hausBusDevice.set_hass_device_entry_id(device_entry.id)

@@ -166,7 +166,7 @@ class HausbusLight(HausbusEntity, LightEntity):
         """Set up light."""
         super().__init__(channel, device)
 
-        self._attr_is_on = False
+        self._attr_is_on = None
         self._attr_brightness = 255
         self._attr_hs_color = (0, 0)
 

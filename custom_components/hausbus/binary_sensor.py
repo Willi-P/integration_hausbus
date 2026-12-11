@@ -82,7 +82,7 @@ class HausbusBinarySensor(HausbusEntity, BinarySensorEntity):
         """Set up binary sensor."""
         super().__init__(channel, device)
 
-        self._attr_is_on = False
+        self._attr_is_on = None
 
     def binary_sensor_covered(self) -> None:
         """Covered binary sensor channel."""

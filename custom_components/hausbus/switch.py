@@ -90,7 +90,7 @@ class HausbusSwitch(HausbusEntity, SwitchEntity):
         """Set up switch."""
         super().__init__(channel, device)
 
-        self._attr_is_on = False
+        self._attr_is_on = None
 
     def turn_off(self, **kwargs: Any) -> None:
         """Turn off action."""
