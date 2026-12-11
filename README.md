@@ -20,14 +20,30 @@ The integration works on push basis to achieve optimal performance without any l
 This integration supports UI config flow  
 
 1. Home Assistant → „Settings“ → „Devices and Services“ → „Add integration" → enter **Haus-Bus**   
-2. Devices are discovered and added automatically
+2. Known devices are loaded from the device cache and appear immediately; new devices are added as soon as they are heard on the bus (no discovery broadcast at start)
 3. In addition a button is generated to manually start the device discovery   
+4. Optionally set a fixed broadcast address with `host:` under `hausbus:` in `configuration.yaml` if automatic interface detection does not fit your network
 
 
 ## Services
 
 ### `hausbus.discover_devices`
-- Description: Manually starts a device discovery  
+- Description: Manually starts a device discovery (broadcast). Newly found devices are read and added; devices marked unavailable are tried again.
+
+### `hausbus.reset_device`
+- Description: Resets the selected device controller  
+
+## Requirements: Docker with host network
+
+The integration talks to the Haus-Bus via UDP broadcast on port 5855. When Home Assistant runs in Docker, the container must use host networking (`network_mode: host`, or `--network host`). Otherwise no packets are received; the log then shows a warning after 10 s.
+
+## Device cache
+
+Known devices are stored in `hausbus_devices.json` in the Home Assistant config folder. After a restart the entities are created from this file at once (initial state unknown) and the devices are read again slowly in the background (at most 2 packets per second, commands always first). A device that does not answer is marked unavailable after 5 attempt rounds and is tried again on its next message, on `EvStarted`, on manual discovery and every hour. Sensors are never polled.
+
+- Entities are removed only by deleting the device manually in Home Assistant; this also removes it from the cache.
+- Reconfiguring a device creates new entities; the old ones stay unavailable until deleted.
+- Removing the integration deletes the cache file.
 
 
 ## Installation
