@@ -2,7 +2,7 @@
 
 Tick off each step on the real installation.
 
-- [ ] 1. Bring the library into the Home Assistant container: the locally modified `pyhausbus` (labeled `1.0.75+localfix`, which satisfies the pin `==1.0.75`; for example `pip install /path/to/PyHausBus` inside the container before Home Assistant installs the PyPI release). A manual `pip install` in the container is lost when the container is recreated and must be repeated after every recreation. The distribution path is open and the operator's decision.
+- [ ] 1. Library: `manifest.json` points `pyhausbus` at the fork `Willi-P/PyHausBus` (fixed commit, version `1.0.75+localfix`). Home Assistant installs it by itself on the next start (needs `git` in the container; the log shows the pip install). If a previously installed PyPI `pyhausbus` 1.0.75 is already present, run `pip install --force-reinstall --no-deps` for the manifest URL once in the container. Check with `pip show pyhausbus` (version `1.0.75+localfix`).
 - [ ] 2. `docker inspect` shows `"NetworkMode": "host"`. Without host networking the log shows, after 10 s, the warning mentioning `network_mode: host`.
 - [ ] 3. `python -c "import netifaces"` works inside the container.
 - [ ] 4. First installation / config flow: devices appear one after another; `hausbus_devices.json` is created in the config folder.

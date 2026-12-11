@@ -18,7 +18,7 @@ class ImportTest(unittest.TestCase):
 
     def test_manifest_pins_1_0_75(self):
         with open(MANIFEST) as f:
-            self.assertEqual(json.load(f)["requirements"], ["pyhausbus==1.0.75"])
+            self.assertEqual(json.load(f)["requirements"], ["pyhausbus @ git+https://github.com/Willi-P/PyHausBus@b00ea3cfa55bed072733c11ad2e5d2aff3e14762"])
 
     def test_uses_local_library(self):
         import pyhausbus.HomeServer as m  # namespace package without __init__.py, so use the module __file__

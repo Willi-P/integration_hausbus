@@ -16,7 +16,7 @@
   "dependencies": ["light", "switch", "sensor", "binary_sensor","event", "cover", "button","number"],
   "quality_scale": "bronze",
   "requirements": [
-    "pyhausbus==1.0.75"
+    "pyhausbus @ git+https://github.com/Willi-P/PyHausBus@b00ea3cfa55bed072733c11ad2e5d2aff3e14762"
   ],
   "single_config_entry": true,
   "version": "1.0.4"

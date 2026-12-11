@@ -12,4 +12,4 @@
 - Cache entries without a device in the Home Assistant registry are discarded at start.
 - Removing the integration deletes `hausbus_devices.json`.
 - Requires Docker host networking (`network_mode: host`) when Home Assistant runs in a container; a warning is logged otherwise.
-- Pin `pyhausbus==1.0.75`. This is a locally modified library (same version number as the PyPI release); see `docs/manual-verification.md`, step 1.
+- Requirement `pyhausbus` points to the fork `Willi-P/PyHausBus` at a fixed commit (version `1.0.75+localfix`); Home Assistant installs it automatically, also after container recreation. Bump the commit hash in `manifest.json` when the library changes.
