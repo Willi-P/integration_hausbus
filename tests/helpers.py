@@ -190,6 +190,11 @@ class FakeHass:
 class FakeHomeServer:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
+        self.unavailable: set[int] = set()
+
+    def unavailable_device_ids(self):
+        self._rec("unavailable_device_ids")
+        return frozenset(self.unavailable)
 
     def _rec(self, name: str, *args) -> None:
         self.calls.append((name, *args))

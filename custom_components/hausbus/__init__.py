@@ -129,7 +129,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: HausbusConfigEntry) -> 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HausbusConfigEntry) -> None:
     """Stop the HomeServer threads, then delete the device cache."""
-    hass.data.get(DOMAIN, {}).pop("unavailable_devices", None)
     runtime_data = getattr(entry, "runtime_data", None)
     server = runtime_data.gateway.home_server if runtime_data is not None else None
     await hass.async_add_executor_job(

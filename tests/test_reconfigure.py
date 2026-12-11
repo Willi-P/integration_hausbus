@@ -117,7 +117,7 @@ class AvailabilityTest(GatewayTestCase):
         await asyncio.sleep(0)
         self.assertTrue(self.platforms["switch"].entities[0].available)
 
-    async def test_alive_before_delivery_makes_entities_available(self):
+    async def test_alive_report_then_delivery_returns_to_available(self):
         # R1: after a reported exhaustion a successful refresh reports "alive" first, then delivers
         await self.deliver(0x10, [schalter(1)])
         self.gateway.deviceAvailabilityChanged(0x10, False)
@@ -135,20 +135,41 @@ class AvailabilityTest(GatewayTestCase):
         await self.deliver(0x10, [schalter(1), schalter(2)])  # e.g. replay: no proof of life
         self.assertTrue(all(not e.available for e in self.platforms["switch"].entities))
 
-    async def test_availability_survives_gateway_reload(self):
+    async def new_gateway(self):
         from custom_components.hausbus.gateway import HausbusGateway
-        await self.deliver(0x10, [schalter(1)])
-        self.gateway.deviceAvailabilityChanged(0x10, False)
-        self.gateway.close()
         second = HausbusGateway(self.hass, self.entry, self.fake)
         platform = self.platforms["switch"].__class__("switch", self.hass)
         second.register_platform_add_channel_callback(platform, "switch")
+        return second, platform
+
+    async def test_report_between_close_and_new_start_is_not_lost(self):
+        await self.deliver(0x10, [schalter(1)])
+        self.gateway.close()
+        self.gateway.deviceAvailabilityChanged(0x10, False)  # reported to the closed gateway
+        self.fake.unavailable.add(0x10)                      # the library state
+        second, platform = await self.new_gateway()
+        second.start(None, [])
         await asyncio.to_thread(
             second.newDeviceDetected, 0x10, "Test", self.module_id(), self.config(0x10), [schalter(1)])
         self.assertFalse(platform.entities[0].available)
         second.deviceAvailabilityChanged(0x10, True)
         await asyncio.sleep(0)
         self.assertTrue(platform.entities[0].available)
+
+    async def test_alive_between_close_and_new_start_is_not_lost(self):
+        self.gateway.close()
+        self.gateway.deviceAvailabilityChanged(0x10, True)  # library state: not unavailable
+        second, platform = await self.new_gateway()
+        second.start(None, [])
+        await asyncio.to_thread(
+            second.newDeviceDetected, 0x10, "Test", self.module_id(), self.config(0x10), [schalter(1)])
+        self.assertTrue(platform.entities[0].available)
+
+    async def test_unavailable_state_is_read_after_listener_registration(self):
+        self.gateway.start(None, [])
+        names = [c[0] for c in self.fake.calls]
+        self.assertLess(names.index("addBusDeviceListener"), names.index("unavailable_device_ids"))
+        self.assertLess(names.index("unavailable_device_ids"), names.index("replay_known_devices"))
 
     async def test_replayed_entities_are_available_and_unknown(self):
         await self.deliver(0x10, [schalter(1)])

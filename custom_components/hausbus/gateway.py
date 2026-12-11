@@ -69,8 +69,6 @@ LOGGER = logging.getLogger(__name__)
 EVENT_DOMAIN = "event"
 # seconds newDeviceDetected waits for the entity creation on the event loop
 DELIVERY_TIMEOUT = 30.0
-# hass.data[DOMAIN] key of the set of unavailable device ids
-UNAVAILABLE_KEY = "unavailable_devices"
 
 
 class HausbusGateway(IBusDataListener):  # type: ignore[misc]
@@ -94,10 +92,11 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         self.registered_channels: dict[tuple[int, str], HausbusEntity] = {}
         # serializes newDeviceDetected (never taken on the event loop, see close)
         self._delivery_lock = threading.Lock()
-        # devices reported unavailable (all refresh attempts exhausted); kept in hass.data so it
-        # survives a reload of the config entry (the refresher reports each change only once)
-        self._unavailable_devices: set[int] = hass.data.setdefault(DOMAIN, {}).setdefault(
-            UNAVAILABLE_KEY, set())
+        # devices reported unavailable (all refresh attempts exhausted); initialised from the
+        # library in start() (the refresher reports each change only once, so a reloaded
+        # gateway re-reads it); changed by deviceAvailabilityChanged and start() under the lock
+        self._unavailable_devices: set[int] = set()
+        self._availability_lock = threading.Lock()
 
         # Listener für state_changed registrieren
         # self.hass.bus.async_listen("state_changed", self._state_changed_listener)
@@ -120,6 +119,10 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
       try:
         self.home_server.addBusEventListener(self)
         self.home_server.addBusDeviceListener(self)
+        # after the registration: reports from now on reach this listener, earlier ones are in
+        # the library state; the lock keeps a concurrent report from being overwritten by the read
+        with self._availability_lock:
+          self._unavailable_devices = set(self.home_server.unavailable_device_ids())
         # always after addBusDeviceListener: a listener removed and re-added needs a new replay
         self.home_server.replay_known_devices(self, allowed_ids)
         self.home_server.refresh_devices(refresh_ids)
@@ -281,6 +284,8 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
 
         await self.async_register_device(device_id, device)
 
+        # computed once: a report arriving during the awaits below updates the entities that
+        # already exist; one created later from this stale value is corrected by the next report
         available = device_id not in self._unavailable_devices
         self._retire_stale_entities(device_id, {key for key, _ in planned})
 
@@ -345,18 +350,20 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
             entity._attr_available = False
             if entity.hass is not None:
                 entity.async_write_ha_state()
-            new_domains = sorted(d for o, d in planned_keys if o == object_id) or ["none"]
-            LOGGER.info("device %s: entity %s changed from %s to %s, the old entity is unavailable",
-                        device_id, object_id, domain, ",".join(new_domains))
+            new_domains = sorted(d for o, d in planned_keys if o == object_id)
+            outcome = f"replaced by {','.join(new_domains)}" if new_domains else "dropped"
+            LOGGER.info("device %s: entity %s (%s) %s, the old entity is unavailable",
+                        device_id, object_id, domain, outcome)
 
     def deviceAvailabilityChanged(self, device_id: int, available: bool) -> None:
         """Mark all active entities of the device (refresher thread)."""
+        with self._availability_lock:
+            if available:
+                self._unavailable_devices.discard(device_id)
+            else:
+                self._unavailable_devices.add(device_id)
         if self.closed:
             return
-        if available:
-            self._unavailable_devices.discard(device_id)
-        else:
-            self._unavailable_devices.add(device_id)
         entities = list(self.channels.get(str(device_id), {}).values())
         entities += [e for oid, e in list(self.events.items())
                      if ObjectId(oid).getDeviceId() == device_id]

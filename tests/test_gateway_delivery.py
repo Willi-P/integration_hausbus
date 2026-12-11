@@ -139,5 +139,5 @@ class GatewayStartTest(GatewayTestCase):
             self.gateway.start(None, [])
         self.assertTrue(self.gateway.closed)
         names = [c[0] for c in self.fake.calls]
-        self.assertEqual(names, ["addBusEventListener", "addBusDeviceListener",
+        self.assertEqual(names, ["addBusEventListener", "addBusDeviceListener", "unavailable_device_ids",
                                  "removeBusEventListener", "removeBusDeviceListener"])
