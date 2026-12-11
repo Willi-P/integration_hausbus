@@ -20,7 +20,7 @@ The integration works on push basis to achieve optimal performance without any l
 This integration supports UI config flow  
 
 1. Home Assistant → „Settings“ → „Devices and Services“ → „Add integration" → enter **Haus-Bus**   
-2. Known devices are loaded from the device cache and appear immediately; new devices are added as soon as they are heard on the bus (no discovery broadcast at start)
+2. Devices are discovered by a broadcast during the first setup, are stored in the device cache and added automatically. At Home Assistant start or reload there is no discovery broadcast: known devices appear immediately from the cache and new devices are added as soon as they are heard on the bus
 3. In addition a button is generated to manually start the device discovery   
 4. Optionally set a fixed broadcast address with `host:` under `hausbus:` in `configuration.yaml` if automatic interface detection does not fit your network
 
@@ -39,7 +39,7 @@ The integration talks to the Haus-Bus via UDP broadcast on port 5855. When Home 
 
 ## Device cache
 
-Known devices are stored in `hausbus_devices.json` in the Home Assistant config folder. After a restart the entities are created from this file at once (initial state unknown) and the devices are read again slowly in the background (at most 2 packets per second, commands always first). A device that does not answer is marked unavailable after 5 attempt rounds and is tried again on its next message, on `EvStarted`, on manual discovery and every hour. Sensors are never polled.
+Known devices are stored in `hausbus_devices.json` in the Home Assistant config folder. After a restart the entities are created from this file at once (initial state unknown) and the devices are read again slowly in the background (at most 2 packets per second, commands always first). A device that does not answer is marked unavailable after 5 attempt rounds. A message from it makes its entities available again, but it is only read again after `EvStarted`, after a manual discovery (button or service) or on its first message after a cool-down of 1 h. Sensors are never polled. When the integration is reloaded (without restarting Home Assistant), the entities of an already unavailable device start unavailable too.
 
 - Entities are removed only by deleting the device manually in Home Assistant; this also removes it from the cache.
 - Reconfiguring a device creates new entities; the old ones stay unavailable until deleted.
@@ -64,7 +64,7 @@ The easiest way to install **Hausbus* is via **[HACS (Home Assistant Community S
 
 ## Supported devices
 All devices shown on www.haus-bus.de are supported by this integration.
-The devices are automatically detected in the local network via UDP broadcast, upon loading the integration.
+The devices are detected in the local network via UDP broadcast during the first setup (and by the manual discovery). Afterwards they are loaded from the device cache and new devices are added when they send on the bus.
 
 ## Debugging integration
 
@@ -85,7 +85,7 @@ To remove the Haus-Bus integration from Home Assistant, follow these steps:
 2. Find the **Haus-Bus** integration and click **Remove**.
 3. This will:
    - Unload all platforms (light, switch, sensor, etc.)
-   - Deregister the `hausbus.discover_devices` service
+   - Delete the device cache `hausbus_devices.json`
    - Remove all Config Entries and options
    - Clean up local device registry entries
 

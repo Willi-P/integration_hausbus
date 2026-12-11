@@ -13,3 +13,6 @@ Tick off each step on the real installation.
 - [ ] 9. Reconfigure a device (relay to dimmer, or to cover): a new entity appears, the old one is unavailable, and an info line is logged.
 - [ ] 10. Remove the integration: `hausbus_devices.json` is deleted.
 - [ ] 11. Watch the timing values (0.5 s / 3 x 3 s / 30 s / 5 rounds / 1 h) and adjust the constants if needed (`MIN_SEND_INTERVAL`, `REQUEST_ATTEMPTS`, `RESPONSE_TIMEOUT`, `RETRY_DELAY`, `MAX_REFRESH_ATTEMPTS`, `COOLDOWN`).
+- [ ] 12. With a device unavailable (step 7), reload the integration without restarting Home Assistant: its entities start unavailable, and become available when it sends again.
+- [ ] 13. With a device unavailable, press the Discover button (or call `hausbus.discover_devices`): the device is read again and, if it answers, becomes available.
+- [ ] 14. Set `host:` under `hausbus:` in `configuration.yaml` to a fixed broadcast address: packets are sent to that address (debug log) and the integration starts without finding a broadcast interface.
