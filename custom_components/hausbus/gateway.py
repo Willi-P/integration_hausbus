@@ -230,7 +230,7 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         channels: list[ABusFeature],
     ) -> bool:
         """Handle a discovered Haus-Bus device (refresher thread). Idempotent and serialized;
-        False means not delivered (closed or timeout), the library offers the device again."""
+        False means not delivered (closed or timeout); the library offers the device again on the next refresh or listener registration."""
 
         if self.closed:
             return False
@@ -385,11 +385,13 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         queried: set[int] = set()
         with priority(PRIORITY_STATUS):
             for entity in entities:
-                object_id = entity._channel.getObjectId()
-                if object_id in queried:
-                    continue
-                queried.add(object_id)
                 try:
+                    if entity._channel is None:
+                        continue
+                    object_id = entity._channel.getObjectId()
+                    if object_id in queried:
+                        continue
+                    queried.add(object_id)
                     entity.get_hardware_status()
                 except Exception:
                     LOGGER.exception("status query of %s failed", entity)
@@ -509,7 +511,7 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         device_entry = device_registry.async_get_or_create(
             config_entry_id=self.config_entry.entry_id,
             identifiers={(DOMAIN, str(device_id))},
-            manufacturer="HausBus",
+            manufacturer=hausBusDevice.manufacturer,
             model=hausBusDevice.model_id,
             name=hausBusDevice.name,
             sw_version=hausBusDevice.software_version,

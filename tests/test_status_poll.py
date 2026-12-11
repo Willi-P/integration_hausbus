@@ -27,6 +27,16 @@ class StatusPollTest(GatewayTestCase):
         self.assertEqual([(getClassId(oid), fn) for oid, fn, _ in sent], [(19, 5), (17, 5), (16, 3)])
         self.assertTrue(all(prio == PRIORITY_STATUS for _, _, prio in sent))
 
+    async def test_broken_channel_does_not_stop_polling_others(self):
+        await self.deliver(0x10, [schalter(1), schalter(2), dimmer(3)])
+        broken, dup, other = self.platforms["switch"].entities[0], self.platforms["switch"].entities[1], \
+            self.platforms["light"].entities[0]
+        broken._channel = None
+        dup._channel.getObjectId = mock.Mock(side_effect=RuntimeError("boom"))
+        with self.assertLogs("custom_components.hausbus.gateway", level="ERROR"):
+            await asyncio.to_thread(self.gateway.deviceRefreshed, 0x10)
+        self.assertEqual([getClassId(oid) for oid, _, _ in self.bus.sent], [17])
+
     async def test_refreshed_after_close_sends_nothing(self):
         await self.deliver(0x10, [schalter(1)])
         self.gateway.close()

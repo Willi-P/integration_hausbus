@@ -244,6 +244,14 @@ class ServerModuleTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fallback.calls, [("shutdown",)])
         self.assertFalse(os.path.exists(path))
 
+    def test_shutdown_failure_still_deletes_cache(self):
+        path = self._cache_file()
+        failing = FakeHomeServer()
+        failing.shutdown = mock.Mock(side_effect=RuntimeError("boom"))
+        with self.assertLogs(server_module.LOGGER, level="WARNING"):
+            server_module.shutdown_and_delete_cache(failing, path)
+        self.assertFalse(os.path.exists(path))
+
     def test_missing_file_and_no_server_tolerated(self):
         with mock.patch.object(server_module.HomeServer, "_instance", None):
             server_module.shutdown_and_delete_cache(None, "/nonexistent/dir/hausbus_devices.json")

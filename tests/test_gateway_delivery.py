@@ -89,6 +89,12 @@ class GatewayDeliveryTest(GatewayTestCase):
         self.assertTrue(self.gateway.devices["16"].software_version.endswith("8"))
         self.assertEqual(len(self.hass.device_registry.devices), 1)
 
+    async def test_registry_manufacturer_equals_device_info(self):
+        self.assertTrue(await self.deliver(0x10, [schalter(1)]))
+        self.assertEqual(self.registry_entry(0x10).manufacturer,
+                         self.gateway.devices["16"].device_info["manufacturer"])
+        self.assertEqual(self.registry_entry(0x10).manufacturer, "Haus-Bus.de")
+
     async def test_no_status_request_on_delivery(self):
         self.assertTrue(await self.deliver(0x10, [schalter(1), dimmer(2), taster(3)]))
         self.assertEqual(self.bus.sent, [])

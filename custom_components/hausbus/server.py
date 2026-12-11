@@ -36,7 +36,10 @@ def shutdown_and_delete_cache(server: HomeServer | None, path: str) -> None:
     if server is None:
         server = HomeServer._instance
     if server is not None:
-        server.shutdown()
+        try:
+            server.shutdown()
+        except Exception:
+            LOGGER.warning("HomeServer shutdown failed, deleting the cache anyway", exc_info=True)
     try:
         os.remove(path)
     except FileNotFoundError:

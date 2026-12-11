@@ -2,11 +2,11 @@
 
 Tick off each step on the real installation.
 
-- [ ] 1. Bring the library into the Home Assistant container: the locally modified `pyhausbus` 1.0.75 (for example `pip install /path/to/PyHausBus` inside the container before Home Assistant installs the PyPI release). The distribution path is open and the operator's decision.
+- [ ] 1. Bring the library into the Home Assistant container: the locally modified `pyhausbus` (labeled `1.0.75+localfix`, which satisfies the pin `==1.0.75`; for example `pip install /path/to/PyHausBus` inside the container before Home Assistant installs the PyPI release). A manual `pip install` in the container is lost when the container is recreated and must be repeated after every recreation. The distribution path is open and the operator's decision.
 - [ ] 2. `docker inspect` shows `"NetworkMode": "host"`. Without host networking the log shows, after 10 s, the warning mentioning `network_mode: host`.
 - [ ] 3. `python -c "import netifaces"` works inside the container.
 - [ ] 4. First installation / config flow: devices appear one after another; `hausbus_devices.json` is created in the config folder.
-- [ ] 5. Restart Home Assistant: all entities are present immediately (not `restored`), their state is initially unknown, the log shows no `getModuleId` broadcast at start, and the packet rate is at most 2/s (debug log `pyhausbus`, timestamps of `DATA OUT`).
+- [ ] 5. Restart Home Assistant: all entities are present immediately (not `restored`), their state is initially unknown, the log shows no `getModuleId to 0` broadcast at start (exactly one `getModuleId to <id>` per known device is expected), and the packet rate is at most 2/s (debug log `pyhausbus`, timestamps of `DATA OUT`).
 - [ ] 6. A command issued during the status polling takes effect without noticeable delay.
 - [ ] 7. Power off a device: after 5 attempts a warning with the device id appears and its entities become unavailable. Power it on again: `EvStarted`, entities available and refreshed.
 - [ ] 8. Delete a device in Home Assistant: after a restart it does not come back if it was physically removed, and reappears immediately if it keeps sending.
