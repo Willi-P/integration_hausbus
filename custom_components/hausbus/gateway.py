@@ -54,11 +54,11 @@ from pyhausbus.de.hausbus.homeassistant.proxy.Taster import Taster
 from pyhausbus.de.hausbus.homeassistant.proxy.PowerMeter import PowerMeter
 from pyhausbus.de.hausbus.homeassistant.proxy.rFIDReader.data.EvData import EvData as RfidEvData
 
-from custom_components.hausbus.sensor import HausbusPowerMeter, \
+from .sensor import HausbusPowerMeter, \
   HausbusRfidSensor
 from pyhausbus.de.hausbus.homeassistant.proxy import ProxyFactory, \
   temperatursensor
-from custom_components.hausbus.number import HausbusControl
+from .number import HausbusControl
 from pyhausbus.de.hausbus.homeassistant.proxy.RFIDReader import RFIDReader
 
 DOMAIN = "hausbus"
