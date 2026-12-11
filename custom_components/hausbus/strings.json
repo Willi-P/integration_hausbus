@@ -12,6 +12,9 @@
     "progress": {
       "wait_for_device": "Searching for Haus-Bus devices..."
     },
+    "error": {
+      "cannot_connect": "Cannot open the Haus-Bus UDP connection (port 5855). Home Assistant must run with host networking."
+    },
     "abort": {
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     }

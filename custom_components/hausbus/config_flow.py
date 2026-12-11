@@ -9,7 +9,6 @@ from typing import Any
 from pyhausbus.BusDataMessage import BusDataMessage
 from pyhausbus.de.hausbus.homeassistant.proxy.controller.data.ModuleId import ModuleId
 from pyhausbus.HausBusUtils import HOMESERVER_DEVICE_ID
-from pyhausbus.HomeServer import HomeServer
 from pyhausbus.IBusDataListener import IBusDataListener
 from pyhausbus.ObjectId import ObjectId
 import voluptuous as vol
@@ -17,7 +16,8 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResult
 
-from .const import DOMAIN
+from .const import DATA_BROADCAST_IP, DOMAIN
+from .server import build_home_server
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,11 +33,13 @@ class ConfigFlow(IBusDataListener, config_entries.ConfigFlow, domain=DOMAIN):  #
         """Initialize the config flow."""
         self._found_device = False
         self._search_task: asyncio.Task | None = None
-        self.home_server = HomeServer()
-        self.home_server.addBusEventListener(self)
+        # built in async_step_user (executor), never in the event loop
+        self.home_server = None
 
     def remove_bus_event_listeners(self) -> None:
         """Cleanup after finishing the config flow."""
+        if self.home_server is None:
+            return
         self.home_server.removeBusEventListener(self)
         #self.home_server.removeBusEventListener(self.home_server)
 
@@ -51,6 +53,16 @@ class ConfigFlow(IBusDataListener, config_entries.ConfigFlow, domain=DOMAIN):  #
     ) -> FlowResult:
         """Handle the initial step."""
         if user_input is not None:
+            if self.home_server is None:
+                try:
+                    self.home_server = await self.hass.async_add_executor_job(
+                        build_home_server, self.hass.data.get(DOMAIN, {}).get(DATA_BROADCAST_IP))
+                except (TimeoutError, OSError) as err:
+                    _LOGGER.warning("Cannot open the Haus-Bus UDP connection: %s", err)
+                    return self.async_show_form(
+                        step_id="user", data_schema=STEP_USER_SCHEMA,
+                        errors={"base": "cannot_connect"})
+                self.home_server.addBusEventListener(self)
             # start searching for devices
             return await self.async_step_wait_for_device()
 

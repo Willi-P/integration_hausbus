@@ -69,16 +69,16 @@ LOGGER = logging.getLogger(__name__)
 class HausbusGateway(IBusDataListener):  # type: ignore[misc]
     """Manages a Haus-Bus gateway."""
 
-    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
-        """Initialize the system."""
+    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry, home_server: HomeServer) -> None:
+        """Initialize the system. Registers no listener (see start)."""
         self.hass = hass
         self.config_entry = config_entry
         self.devices: dict[str, HausbusDevice] = {}
         self.channels: dict[str, dict[tuple[str, str], HausbusEntity]] = {}
         self.events: dict[int, HausBusEvent] = {}
-        self.home_server = HomeServer()
-        self.home_server.addBusEventListener(self)
-        self.home_server.addBusDeviceListener(self)
+        self.home_server = home_server
+        # set at the start of the unload; deliveries are ignored from then on
+        self.closed: bool = False
         self._new_channel_listeners: dict[
             str, Callable[[HausbusEntity], Coroutine[Any, Any, None]]
         ] = {}
@@ -90,15 +90,30 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
 
         # asyncio.run_coroutine_threadsafe(self.async_delete_devices(), self.hass.loop)
 
-    async def createDiscoveryButtonAndStartDiscovery(self):
-      """Creates a Button to manually start device discovery and starts discovery"""
+    def createDiscoveryButton(self) -> None:
+      """Creates a Button to manually start device discovery (no automatic discovery)."""
 
       async def discovery_callback():
         LOGGER.debug("Search devices")
-        self.hass.async_add_executor_job(self.home_server.searchDevices)
+        await self.hass.async_add_executor_job(self.home_server.searchDevices)
 
-      self.addStandaloneButton("hausbus_discovery_button", "Discover Haus-Bus Devices", discovery_callback)
-      await discovery_callback()
+      button = HausbusButton("hausbus_discovery_button", "Discover Haus-Bus Devices", discovery_callback)
+      self.hass.async_create_task(self._new_channel_listeners[BUTTON_DOMAIN](button))
+
+    def start(self, allowed_ids: set[int] | None, refresh_ids: list[int]) -> None:
+      """Register as listener (after all platforms registered their callbacks), replay the
+      cache and refresh the registry devices. allowed_ids None: no cache filter."""
+      self.home_server.addBusEventListener(self)
+      self.home_server.addBusDeviceListener(self)
+      # always after addBusDeviceListener: a listener removed and re-added needs a new replay
+      self.home_server.replay_known_devices(self, allowed_ids)
+      self.home_server.refresh_devices(refresh_ids)
+
+    def close(self) -> None:
+      """Stop receiving deliveries and bus events (unload)."""
+      self.closed = True
+      self.home_server.removeBusEventListener(self)
+      self.home_server.removeBusDeviceListener(self)
 
     def addStandaloneButton(self, uniqueId: str, name:str, callback: Callable[[], Coroutine[Any, Any, None]]):
       asyncio.run_coroutine_threadsafe(self._new_channel_listeners[BUTTON_DOMAIN](HausbusButton(uniqueId, name, callback)), self.hass.loop)
@@ -145,7 +160,9 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
     ):
         """Handle new discovered Haus-Bus device."""
 
-        
+        if self.closed:
+            return False
+
         LOGGER.debug(
             "newDeviceDetected: device_id %s model_type %s module_id %s configuration %s channels %s",
             device_id,

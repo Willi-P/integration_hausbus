@@ -133,7 +133,8 @@ class _ConfigEntries:
         for name in names:
             platform = FakePlatform(name, self.hass)
             self.hass.platforms[name] = platform
-            gateway.register_platform_add_channel_callback(platform, name)
+            # event.py registers its callback under "EVENTS", not "event"
+            gateway.register_platform_add_channel_callback(platform, "EVENTS" if name == "event" else name)
 
     async def async_unload_platforms(self, entry, platforms) -> bool:
         return True
