@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import enum
 import sys
+import threading
 import types
 from typing import Any
 
@@ -140,11 +141,21 @@ def _install_helpers() -> None:
         def available(self) -> bool:
             return self._attr_available
 
+        def _require_hass(self) -> None:
+            if self.hass is None:
+                raise RuntimeError(
+                    f"Attribute hass is None for {self!r}: entity was not added to Home Assistant")
+
         def async_write_ha_state(self) -> None:
+            self._require_hass()
+            loop_thread = getattr(self.hass, "loop_thread_id", None)
+            if loop_thread is not None and threading.get_ident() != loop_thread:
+                raise RuntimeError("async_write_ha_state called from a thread other than the event loop")
             self._writes += 1
 
         def schedule_update_ha_state(self, force_refresh: bool = False) -> None:
-            self._writes += 1
+            self._require_hass()
+            self.hass.loop.call_soon_threadsafe(self.async_write_ha_state)
 
         async def async_added_to_hass(self) -> None:
             pass
@@ -179,11 +190,19 @@ def _install_helpers() -> None:
              d for d in registry.devices.values() if entry_id in d.config_entries])
 
     class _EntityRegistry:
-        def async_update_entity_options(self, *args: Any, **kwargs: Any) -> None:
-            pass
+        def __init__(self) -> None:
+            self.updated: list[Any] = []
+            self.removed: list[Any] = []
+
+        def async_update_entity_options(self, entity_id: Any, *args: Any, **kwargs: Any) -> None:
+            self.updated.append(entity_id)
+
+        def async_remove(self, entity_id: Any) -> None:
+            self.removed.append(entity_id)
 
     _entity_registry = _EntityRegistry()
-    _mod("homeassistant.helpers.entity_registry", async_get=lambda hass: _entity_registry)
+    _mod("homeassistant.helpers.entity_registry", async_get=lambda hass: _entity_registry,
+         EntityRegistry=_EntityRegistry)
     _mod("homeassistant.helpers.typing", ConfigType=dict)
 
 

@@ -37,3 +37,35 @@ class HelpersTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(platform.entities), 1)
         self.assertEqual(hass.duplicate_unique_ids, [("switch", "u1")])
         self.assertEqual(platform.entities[0].entity_id, "switch.u1")
+
+    async def test_write_before_added_raises(self):
+        with self.assertRaises(RuntimeError):
+            Entity().async_write_ha_state()
+        with self.assertRaises(RuntimeError):
+            Entity().schedule_update_ha_state()
+
+    async def _added_entity(self):
+        hass = FakeHass()
+        self.addCleanup(hass.config.cleanup)
+        entity = Entity()
+        entity._attr_unique_id = "u1"
+        await FakePlatform("switch", hass)(entity)
+        return hass, entity
+
+    async def test_write_from_worker_thread_raises(self):
+        hass, entity = await self._added_entity()
+        with self.assertRaises(RuntimeError):
+            await asyncio.to_thread(entity.async_write_ha_state)
+        self.assertEqual(entity._writes, 0)
+
+    async def test_call_soon_threadsafe_write_counts_once(self):
+        hass, entity = await self._added_entity()
+        await asyncio.to_thread(hass.loop.call_soon_threadsafe, entity.async_write_ha_state)
+        await hass.drain()
+        self.assertEqual(entity._writes, 1)
+
+    async def test_schedule_update_defers_to_loop(self):
+        hass, entity = await self._added_entity()
+        await asyncio.to_thread(entity.schedule_update_ha_state)
+        await hass.drain()
+        self.assertEqual(entity._writes, 1)

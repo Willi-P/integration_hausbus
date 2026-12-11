@@ -80,6 +80,7 @@ class FakePlatform:
             return
         if unique_id is not None:
             self._unique_ids.add(unique_id)
+        # unique_id None is accepted here (HA would reject it for registry-backed entities)
         entity.hass = self.hass
         entity.entity_id = f"{self.domain}.{unique_id}"
         await entity.async_added_to_hass()
@@ -146,6 +147,8 @@ class FakeHass:
 
     def __init__(self) -> None:
         self.loop = asyncio.get_running_loop()
+        # thread that runs the loop; async_write_ha_state is rejected from any other thread
+        self.loop_thread_id = threading.get_ident()
         self.data: dict = {}
         self.device_registry = FakeDeviceRegistry()
         self.config = _Config()
@@ -156,6 +159,11 @@ class FakeHass:
         self.duplicate_unique_ids: list[tuple] = []
         self.executor_calls: list[str] = []
         self.tasks: list[asyncio.Task] = []
+
+    async def drain(self) -> None:
+        """Run callbacks queued with call_soon_threadsafe on the loop thread."""
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
 
     def async_add_executor_job(self, fn, *args):
         def run():
