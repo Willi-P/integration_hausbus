@@ -194,6 +194,7 @@ class AsyncSetupTest(unittest.IsolatedAsyncioTestCase):
         entry = ConfigEntry(entry_id="entry1")
         entry.runtime_data = mock.Mock()
         entry.runtime_data.gateway.home_server = fake
+        entry.runtime_data.gateway.closed = False
         self.hass.config_entries.entries.append(entry)
         handler = next(r[2] for r in self.hass.services.registered if r[1] == "discover_devices")
         await handler(None)

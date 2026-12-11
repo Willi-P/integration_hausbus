@@ -74,6 +74,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HausbusConfigEntry) -> b
     return True
 
 
+def _loaded_gateway(hass: HomeAssistant) -> HausbusGateway:
+    """The gateway of a loaded entry; the services stay registered after an unload."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        runtime_data = getattr(entry, "runtime_data", None)
+        if runtime_data is not None and not runtime_data.gateway.closed:
+            return runtime_data.gateway
+    raise HomeAssistantError("No Hausbus-Gateway available")
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the Haus-Bus integration (global services etc.)."""
 
@@ -86,27 +95,20 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         hass.data[DOMAIN][DATA_BROADCAST_IP] = host
 
     async def discover_devices(call: ServiceCall):
-        entries = hass.config_entries.async_entries(DOMAIN)
-        if not entries:
-            raise HomeAssistantError("No Hausbus-Gateway available")
-
         LOGGER.debug("Search devices service called")
-        gateway = entries[0].runtime_data.gateway
+        gateway = _loaded_gateway(hass)
         await hass.async_add_executor_job(gateway.home_server.searchDevices)
 
     hass.services.async_register(DOMAIN, "discover_devices", discover_devices)
 
     async def reset_service(call):
-        entries = hass.config_entries.async_entries(DOMAIN)
-        if not entries:
-            raise HomeAssistantError("No Hausbus-Gateway available")
+        gateway = _loaded_gateway(hass)
 
         device_id = call.data.get("device_id")
         if not device_id or not isinstance(device_id, str):
             raise HomeAssistantError("device_id missing")
 
         LOGGER.debug("Reset device %s called", device_id)
-        gateway = entries[0].runtime_data.gateway
         try:
             gateway.resetDevice(device_id)
         except Exception as err:  # noqa: BLE001
@@ -138,7 +140,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: HausbusConfigEntry) -> 
 async def async_remove_config_entry_device(hass, config_entry, device_entry):
     """Handle removal of a device from the integration."""
 
-    gateway = config_entry.runtime_data.gateway
+    runtime_data = getattr(config_entry, "runtime_data", None)
+    if runtime_data is None:
+        return False
+    gateway = runtime_data.gateway
 
     identifiers = device_entry.identifiers
     for domain, device_id in identifiers:

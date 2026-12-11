@@ -461,23 +461,31 @@ class HausbusGateway(IBusDataListener):  # type: ignore[misc]
         return int(match.group(1))
       return None
 
-    async def removeDevice(self, device_id:str):
+    async def removeDevice(self, device_id: str) -> bool:
+      """Forget the device in the library (executor) and drop all its gateway state (event loop).
+      True also for an unknown device, False for a non-numeric id."""
       LOGGER.debug(f"delete device {device_id}")
-      for objectIdStr, hausBusDevice in self.devices.items():
-        if hausBusDevice.device_id == device_id:
-          LOGGER.debug(f"found delete device {hausBusDevice}")
-          del self.devices[device_id]
-          del self.channels[device_id]
-          to_delete = [
-            objectIdInt
-            for objectIdInt, hausBusEntity in self.events.items()
-              if str(ObjectId(objectIdInt).getDeviceId()) == device_id
-          ]
+      try:
+        number = int(device_id)
+      except (TypeError, ValueError):
+        LOGGER.warning("cannot remove device with identifier %r", device_id)
+        return False
 
-          for key in to_delete:
-            del self.events[key]
-          return True
+      # first: the library stops refreshing and caching it, then the gateway state goes
+      await self.hass.async_add_executor_job(self.home_server.forget_device, number)
 
+      key = str(number)
+      device = self.devices.pop(key, None)
+      self.channels.pop(key, None)
+      # collected first, never deleted while iterating
+      for object_id in [o for o in self.events if ObjectId(o).getDeviceId() == number]:
+        del self.events[object_id]
+      for registered in [k for k in self.registered_channels if ObjectId(k[0]).getDeviceId() == number]:
+        del self.registered_channels[registered]
+      with self._availability_lock:
+        self._unavailable_devices.discard(number)
+      if device is not None:
+        self.hass.data.get(DOMAIN, {}).pop(device.hass_device_entry_id, None)
       return True
 
     def resetDevice(self, device_id:str):
